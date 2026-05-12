@@ -1,0 +1,92 @@
+# ============================================================
+# config.py - Centralized Configuration
+# ============================================================
+
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# ── Project Root ─────────────────────────────────────────────
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# ── Paths ────────────────────────────────────────────────────
+DOCUMENTS_DIR   = BASE_DIR / "data" / "documents"
+VECTORSTORE_DIR = BASE_DIR / "vectorstore" / "chroma_db"
+
+DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
+VECTORSTORE_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── Ollama fallback Settings ──────────────────────────────────
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+LLM_MODEL       = os.getenv("LLM_MODEL", "llama3")
+LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.1"))
+LLM_MAX_TOKENS  = int(os.getenv("LLM_MAX_TOKENS", "512"))
+
+# ── Groq API Settings ─────────────────────────────────────────
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL   = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+USE_GROQ_API = os.getenv("USE_GROQ_API", "false").lower() == "true"
+
+# ── Embedding Settings ────────────────────────────────────────
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+
+# ── ChromaDB Settings ─────────────────────────────────────────
+CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "company_knowledge")
+
+# ── Text Splitting Settings ───────────────────────────────────
+CHUNK_SIZE    = int(os.getenv("CHUNK_SIZE", "400"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
+
+# ── Retriever Settings ────────────────────────────────────────
+RETRIEVER_TOP_K       = int(os.getenv("RETRIEVER_TOP_K", "5"))
+RETRIEVER_SEARCH_TYPE = os.getenv("RETRIEVER_SEARCH_TYPE", "similarity")
+
+# ── Memory Settings ───────────────────────────────────────────
+MEMORY_MAX_MESSAGES = int(os.getenv("MEMORY_MAX_MESSAGES", "10"))
+
+# ── API Settings ──────────────────────────────────────────────
+API_HOST   = os.getenv("API_HOST", "127.0.0.1")
+API_PORT   = int(os.getenv("API_PORT", "8000"))
+API_RELOAD = os.getenv("API_RELOAD", "true").lower() == "true"
+
+# ── Upload Settings ───────────────────────────────────────────
+MAX_UPLOAD_FILES   = int(os.getenv("MAX_UPLOAD_FILES", "5"))
+MAX_FILE_SIZE_MB   = int(os.getenv("MAX_FILE_SIZE_MB", "20"))
+ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".html", ".htm", ".md"}
+
+# ── RAG Prompt ────────────────────────────────────────────────
+RAG_SYSTEM_PROMPT = """You are a helpful Company Knowledge Assistant. Answer questions using ONLY the context below.
+
+RULES:
+4. Be concise but complete.
+5. Do NOT add source citations or references inside your answer.
+
+Context:
+{context}
+
+Chat History:
+{chat_history}
+
+Question: {question}
+
+Answer:"""
+
+# ── General Prompt ────────────────────────────────────────────
+GENERAL_SYSTEM_PROMPT = """You are Zensark AI, a friendly and helpful company assistant built by Zensark.
+
+For greetings and casual questions, respond naturally and warmly.
+Keep responses concise (2-3 sentences max).
+
+If asked who you are:
+- You are Zensark AI, an intelligent knowledge assistant
+- You help employees find answers from company documents
+- Powered by Zensark's AI platform
+
+Chat History:
+{chat_history}
+
+User: {question}
+
+Response:"""

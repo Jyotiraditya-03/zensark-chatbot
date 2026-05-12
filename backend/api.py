@@ -1,0 +1,624 @@
+# ============================================================
+# api.py - FastAPI Backend  (UPGRADED v2)
+#
+# Endpoints:
+#   POST /chat              - RAG chat (non-streaming)
+#   POST /chat/stream       - RAG chat (SSE streaming)
+#   POST /upload-documents  - NEW: multi-format file upload + ingest
+#   POST /ingest            - Legacy: save files + background ingest
+#   GET  /status            - Health check + vector store stats
+#   GET  /history/{id}      - Conversation history
+#   POST /clear/{id}        - Clear conversation history
+#   DELETE /documents       - Reset vector store
+#   POST /new-session       - Create new chat session
+#
+# Run: uvicorn backend.api:app --reload --port 8000
+# ============================================================
+
+import sys
+import uuid
+import shutil
+import asyncio
+import tempfile
+from pathlib import Path
+from typing import Dict, List, Optional
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from rich.console import Console
+
+import json
+
+sys.path.append(str(Path(__file__).parent))
+from config import (
+    DOCUMENTS_DIR, LLM_MODEL, EMBEDDING_MODEL,
+    MAX_UPLOAD_FILES, MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS,
+)
+from rag_chain import get_rag_chain, ConversationMemory, RAGResponse
+from retriever import get_vectorstore_stats, reload_vectorstore
+from ingest import run_ingestion
+from document_processor import (
+    extract_text_from_bytes,
+    is_allowed_extension,
+    MAX_UPLOAD_FILES as DP_MAX_FILES,
+)
+
+console = Console()
+
+# -- In-memory session storage ---------------------------------
+sessions: Dict[str, ConversationMemory] = {}
+
+
+def get_or_create_session(session_id: str) -> ConversationMemory:
+    if session_id not in sessions:
+        sessions[session_id] = ConversationMemory()
+    return sessions[session_id]
+
+
+# -- Startup / Shutdown ----------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    console.print("[cyan]Starting Zensark AI Assistant API v2...[/cyan]")
+    chain = get_rag_chain()
+    chain.initialize()
+    console.print("[green][OK] API ready![/green]")
+    yield
+    console.print("[yellow]Shutting down...[/yellow]")
+
+
+# -- FastAPI App -----------------------------------------------
+app = FastAPI(
+    title="Zensark AI Assistant API",
+    description="RAG-powered company knowledge chatbot - v2 with multi-format upload",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://your-frontend.vercel.app"],        # * allows all IPs on your network
+    allow_credentials=True,    # must be False when using *
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["*"],
+)
+
+
+# -- Pydantic Models -------------------------------------------
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+    session_id: str = Field(default="default")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "question": "What is our company's vacation policy?",
+                "session_id": "user-123",
+            }
+        }
+
+
+class SourceInfo(BaseModel):
+    file: str
+    file_type: Optional[str] = None
+    page: Optional[int] = None
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    sources: List[SourceInfo] = []
+    session_id: str
+    retrieved_chunks: int = 0
+    error: Optional[str] = None
+
+
+class StatusResponse(BaseModel):
+    status: str
+    llm_model: str
+    embedding_model: str
+    vector_store: dict
+    active_sessions: int
+
+
+class IngestResponse(BaseModel):
+    success: bool
+    message: str
+    files_processed: int = 0
+
+
+class UploadDocumentsResponse(BaseModel):
+    """Response for POST /upload-documents"""
+    success: bool
+    message: str
+    files_processed: int = 0
+    files_failed: List[str] = []
+    chunks_added: int = 0
+
+
+# -- Health ----------------------------------------------------
+
+@app.get("/", tags=["Health"])
+async def root():
+    return {"message": "Zensark AI Assistant v2 is running", "docs": "/docs"}
+
+
+@app.get("/status", response_model=StatusResponse, tags=["Health"])
+async def get_status():
+    vs_stats = get_vectorstore_stats()
+    return StatusResponse(
+        status="ready" if vs_stats["status"] == "ready" else "degraded",
+        llm_model=LLM_MODEL,
+        embedding_model=EMBEDDING_MODEL,
+        vector_store=vs_stats,
+        active_sessions=len(sessions),
+    )
+
+
+# -- Upload Documents (NEW v2 endpoint) -----------------------
+
+@app.post("/upload-documents", response_model=UploadDocumentsResponse, tags=["Documents"])
+async def upload_documents(
+    files: List[UploadFile] = File(...),
+    append: bool = Form(default=True),
+):
+    """
+    Upload and ingest multiple documents in one request.
+
+    Supported formats: PDF, DOCX, TXT, HTML, MD
+    Max files per request: 5 (configurable via MAX_UPLOAD_FILES)
+    Max file size: 20 MB per file
+
+    - append=true  -> add to existing knowledge base
+    - append=false -> replace existing knowledge base
+    """
+    # -- Validation --------------------------------------------
+
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided.")
+
+    # File count limit
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many files. Maximum {MAX_UPLOAD_FILES} files per upload. "
+                   f"You sent {len(files)}.",
+        )
+
+    from langchain_core.documents import Document
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+    from config import CHUNK_SIZE, CHUNK_OVERLAP, CHROMA_COLLECTION_NAME, VECTORSTORE_DIR
+    from retriever import get_embeddings
+
+    import chromadb
+
+    processed_files: List[str] = []
+    failed_files: List[str] = []
+    all_chunks: List[Document] = []
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
+        separators=["\n\n", "\n", ". ", " ", ""],
+    )
+
+    for upload_file in files:
+        fname = upload_file.filename or "unknown"
+
+        # -- Extension check -----------------------------------
+        if not is_allowed_extension(fname):
+            suffix = Path(fname).suffix.lower()
+            failed_files.append(
+                f"{fname} (unsupported type '{suffix}'; "
+                f"allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))})"
+            )
+            continue
+
+        # -- Size check ----------------------------------------
+        file_bytes = await upload_file.read()
+        size_mb = len(file_bytes) / (1024 * 1024)
+        if size_mb > MAX_FILE_SIZE_MB:
+            failed_files.append(
+                f"{fname} ({size_mb:.1f} MB exceeds {MAX_FILE_SIZE_MB} MB limit)"
+            )
+            continue
+
+        # -- Text extraction -----------------------------------
+        try:
+            text, file_type = extract_text_from_bytes(file_bytes, fname)
+            
+            # -- SAVE FILE TO DISK (NEW: Ensuring files appear in data/documents) --
+            dest_path = DOCUMENTS_DIR / fname
+            with open(dest_path, "wb") as f:
+                f.write(file_bytes)
+                
+        except (ValueError, RuntimeError) as exc:
+            failed_files.append(f"{fname} (extraction error: {exc})")
+            console.print(f"  [yellow][!] Skipped {fname}: {exc}[/yellow]")
+            continue
+
+        if not text.strip():
+            failed_files.append(f"{fname} (empty document - no text extracted)")
+            continue
+
+        # -- Chunk ---------------------------------------------
+        raw_doc = Document(
+            page_content=text,
+            metadata={
+                "source_file": fname,
+                "file_type": file_type,
+            },
+        )
+        chunks = splitter.split_documents([raw_doc])
+
+        # Tag each chunk with index
+        for i, chunk in enumerate(chunks):
+            chunk.metadata["chunk_id"] = i
+
+        all_chunks.extend(chunks)
+        processed_files.append(fname)
+        console.print(
+            f"  [green][OK][/green] {fname} -> {len(chunks)} chunks ({file_type})"
+        )
+
+    # -- Nothing to embed -------------------------------------
+    if not all_chunks:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "No valid content could be extracted.",
+                "failed": failed_files,
+            },
+        )
+
+    # -- Embed + store in Chroma -------------------------------
+    try:
+        from langchain_chroma import Chroma
+        from retriever import get_vectorstore, get_chroma_client
+
+        if not append:
+            # Delete existing collection then recreate
+            try:
+                client = get_chroma_client()
+                client.delete_collection(CHROMA_COLLECTION_NAME)
+                console.print("[yellow]  Cleared existing collection[/yellow]")
+                # Force reload vectorstore singleton after deletion
+                import retriever
+                retriever._vectorstore = None
+            except Exception:
+                pass
+
+        vectorstore = get_vectorstore(force_create=True)
+        if vectorstore is None:
+            raise RuntimeError("Could not initialize vector store")
+
+        vectorstore.add_documents(all_chunks)
+        console.print(f"[green][OK] Stored {len(all_chunks)} chunks in ChromaDB[/green]")
+
+        # Reload retriever so next chat uses new docs
+        chain = get_rag_chain()
+        chain.reload_retriever()
+
+    except Exception as exc:
+        console.print(f"[red]Embedding/storage error: {exc}[/red]")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Embedding failed: {exc}",
+        )
+
+    # -- Build response ----------------------------------------
+    msg_parts = [f"Successfully processed {len(processed_files)} file(s), {len(all_chunks)} chunks added."]
+    if failed_files:
+        msg_parts.append(f"{len(failed_files)} file(s) skipped.")
+
+    return UploadDocumentsResponse(
+        success=True,
+        message=" ".join(msg_parts),
+        files_processed=len(processed_files),
+        files_failed=failed_files,
+        chunks_added=len(all_chunks),
+    )
+
+
+# -- Chat (non-streaming) --------------------------------------
+
+@app.post("/chat", response_model=ChatResponse, tags=["Chat"])
+async def chat(request: ChatRequest):
+    if not request.question.strip():
+        raise HTTPException(status_code=400, detail="Question cannot be empty")
+
+    memory = get_or_create_session(request.session_id)
+    chain  = get_rag_chain()
+    response: RAGResponse = chain.chat(question=request.question, memory=memory)
+    sources = [SourceInfo(**s) for s in response.sources]
+
+    return ChatResponse(
+        answer=response.answer,
+        sources=sources,
+        session_id=request.session_id,
+        retrieved_chunks=response.retrieved_chunks,
+        error=response.error,
+    )
+
+
+# -- Chat (SSE streaming) --------------------------------------
+
+@app.post("/chat/stream", tags=["Chat"])
+async def chat_stream(request: ChatRequest):
+    """
+    Streaming version - returns tokens as Server-Sent Events.
+    Frontend reads them word-by-word for real-time UX.
+    """
+    if not request.question.strip():
+        raise HTTPException(status_code=400, detail="Question cannot be empty")
+
+    memory = get_or_create_session(request.session_id)
+    chain  = get_rag_chain()
+
+    async def generate():
+        try:
+            import asyncio
+
+            memory.add_human_message(request.question)
+
+            # -- Route: general query vs RAG -----------------------
+            if chain._is_general_query(request.question):
+                console.print("[cyan]-> General query - skipping retrieval[/cyan]")
+                from config import GENERAL_SYSTEM_PROMPT
+                chat_history  = memory.get_history_string()
+                safe_history  = chat_history.replace("{", "{{").replace("}", "}}")
+                safe_question = request.question.replace("{", "{{").replace("}", "}}")
+                full_prompt   = GENERAL_SYSTEM_PROMPT.format(
+                    chat_history=safe_history,
+                    question=safe_question,
+                )
+                docs    = []
+            else:
+                console.print("[cyan]-> Document query - running RAG[/cyan]")
+                docs, context = chain._retrieve_context(request.question)
+                chat_history  = memory.get_history_string()
+                full_prompt   = chain._build_prompt(request.question, context, chat_history)
+
+            # -- Call LLM ------------------------------------------
+            try:
+                response    = await asyncio.to_thread(chain.llm.invoke, full_prompt)
+                full_answer = response.content if hasattr(response, "content") else str(response)
+            except Exception as e:
+                err = str(e)
+                # Clean error message of any non-ASCII characters before printing
+                clean_err = "".join(c if ord(c) < 128 else " " for c in err)
+                console.print(f"[red]LLM error in stream: {clean_err}[/red]")
+                if "429" in clean_err or "quota" in clean_err.lower() or "rate" in clean_err.lower():
+                    yield f"data: {json.dumps({'error': 'Rate limit hit. Please wait and try again.'})}\n\n"
+                elif "api key" in clean_err.lower() or "invalid" in clean_err.lower():
+                    yield f"data: {json.dumps({'error': 'Invalid API key. Check your .env file.'})}\n\n"
+                else:
+                    yield f"data: {json.dumps({'error': clean_err})}\n\n"
+                return
+
+            # -- Stream word by word -------------------------------
+            words = full_answer.split(" ")
+            for i, word in enumerate(words):
+                token = word if i == 0 else " " + word
+                yield f"data: {json.dumps({'token': token})}\n\n"
+                await asyncio.sleep(0.01)
+
+            memory.add_ai_message(full_answer)
+            yield f"data: {json.dumps({'done': True, 'retrieved_chunks': len(docs)})}\n\n"
+
+        except Exception as e:
+            err_msg = str(e)
+            clean_err = "".join(c if ord(c) < 128 else " " for c in err_msg)
+            console.print(f"[red]Stream error: {clean_err}[/red]")
+            yield f"data: {json.dumps({'error': clean_err})}\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "*",
+            "Access-Control-Allow-Methods": "POST, OPTIONS",
+        },
+    )
+
+
+# -- History / Session -----------------------------------------
+
+@app.get("/history/{session_id}", tags=["Chat"])
+async def get_history(session_id: str):
+    if session_id not in sessions:
+        return {"session_id": session_id, "history": [], "message_count": 0}
+    memory = sessions[session_id]
+    return {
+        "session_id": session_id,
+        "history": memory.to_dict_list(),
+        "message_count": len(memory.messages),
+    }
+
+
+@app.post("/clear/{session_id}", tags=["Chat"])
+async def clear_session(session_id: str):
+    if session_id in sessions:
+        sessions[session_id].clear()
+    return {"message": f"Session {session_id} cleared", "session_id": session_id}
+
+
+@app.post("/new-session", tags=["Chat"])
+async def create_session():
+    session_id = str(uuid.uuid4())
+    sessions[session_id] = ConversationMemory()
+    return {"session_id": session_id}
+
+
+# -- Legacy /ingest endpoint (kept for backward compatibility) -
+
+@app.post("/ingest", response_model=IngestResponse, tags=["Documents"])
+async def ingest_documents(
+    background_tasks: BackgroundTasks,
+    files: List[UploadFile] = File(...),
+    reset: bool = Form(default=False),
+):
+    """
+    Legacy file-save-then-ingest endpoint.
+    For new integrations prefer POST /upload-documents.
+    """
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
+
+    saved_files = []
+    for upload_file in files:
+        if upload_file.filename is None:
+            continue
+        suffix = Path(upload_file.filename).suffix.lower()
+        if suffix not in {".pdf", ".txt", ".md", ".docx", ".html"}:
+            continue
+        dest_path = DOCUMENTS_DIR / upload_file.filename
+        try:
+            content = await upload_file.read()
+            with open(dest_path, "wb") as f:
+                f.write(content)
+            saved_files.append(upload_file.filename)
+        except Exception as e:
+            console.print(f"[red]Failed to save {upload_file.filename}: {e}[/red]")
+
+    if not saved_files:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid files saved. Supported formats: PDF, DOCX, TXT, MD, HTML",
+        )
+
+    def do_ingest():
+        success = run_ingestion(reset=reset)
+        if success:
+            chain = get_rag_chain()
+            chain.reload_retriever()
+
+    background_tasks.add_task(do_ingest)
+
+    return IngestResponse(
+        success=True,
+        message=f"Saved {len(saved_files)} files. Ingestion started in background. "
+                f"Check /status to confirm completion.",
+        files_processed=len(saved_files),
+    )
+
+
+@app.get("/documents", tags=["Documents"])
+async def list_documents():
+    """List all files currently in the documents folder."""
+    files = []
+    if DOCUMENTS_DIR.exists():
+        for f in DOCUMENTS_DIR.iterdir():
+            if f.is_file():
+                files.append({
+                    "name": f.name,
+                    "size": f.stat().st_size,
+                    "suffix": f.suffix.lower()
+                })
+    return {"files": files, "count": len(files)}
+
+
+@app.get("/suggestions", tags=["Chat"])
+async def get_suggestions():
+    """Generate dynamic suggestions based on indexed documents."""
+    from retriever import get_vectorstore
+    from config import GENERAL_SYSTEM_PROMPT
+    
+    vs = get_vectorstore()
+    if vs is None:
+        return {"suggestions": [
+            "How do I upload documents?",
+            "What can this assistant do?",
+            "Tell me about Zensark"
+        ]}
+    
+    try:
+        # Get a few random chunks to generate questions from
+        docs = vs.similarity_search("", k=3)
+        if not docs:
+            return {"suggestions": ["No documents indexed yet."]}
+            
+        context = "\n".join([d.page_content for d in docs])
+        prompt = f"""Based on the following document snippets, generate 3 short, specific questions that can be answered using this information.
+        Return ONLY the questions, one per line, no numbers.
+        
+        Context:
+        {context}
+        
+        Questions:"""
+        
+        chain = get_rag_chain()
+        res = await asyncio.to_thread(chain.llm.invoke, prompt)
+        content = res.content if hasattr(res, "content") else str(res)
+        
+        suggestions = [s.strip() for s in content.strip().split("\n") if s.strip()][:3]
+        # Fallback if generation fails or is too short
+        if len(suggestions) < 2:
+             suggestions = ["What is in these documents?", "Summarize the main points", "What are the key takeaways?"]
+             
+        return {"suggestions": suggestions}
+    except Exception as e:
+        console.print(f"[red]Failed to generate suggestions: {e}[/red]")
+        return {"suggestions": ["What is the main topic?", "Summarize the documents", "Key findings?"]}
+
+
+# -- Reset vector store ----------------------------------------
+
+@app.delete("/documents", tags=["Documents"])
+async def reset_documents():
+    from config import VECTORSTORE_DIR
+    import retriever, gc, time
+
+    try:
+        try:
+            chain = get_rag_chain()
+            chain.retriever = None
+        except Exception:
+            pass
+
+        retriever._vectorstore = None
+
+        gc.collect()
+        time.sleep(1.0)
+
+        if VECTORSTORE_DIR.exists():
+            shutil.rmtree(VECTORSTORE_DIR, ignore_errors=True)
+
+        VECTORSTORE_DIR.mkdir(parents=True, exist_ok=True)
+
+        if DOCUMENTS_DIR.exists():
+            for f in DOCUMENTS_DIR.iterdir():
+                if f.is_file():
+                    try:
+                        f.unlink()
+                    except Exception as file_err:
+                        console.print(f"[yellow]Could not delete {f.name}: {file_err}[/yellow]")
+
+        console.print("[green][OK] Knowledge base reset successfully[/green]")
+        return {"message": "Vector store and documents cleared successfully"}
+
+    except Exception as e:
+        console.print(f"[red]Reset failed: {e}[/red]")
+        raise HTTPException(status_code=500, detail=f"Reset failed: {str(e)}")
+
+
+# -- Run directly ----------------------------------------------
+if __name__ == "__main__":
+    import uvicorn
+    from config import API_HOST, API_PORT, API_RELOAD
+
+    console.print(f"[cyan]Starting API on http://{API_HOST}:{API_PORT}[/cyan]")
+    console.print(f"[dim]API Docs: http://localhost:{API_PORT}/docs[/dim]")
+
+    uvicorn.run(
+        "api:app",
+        host=API_HOST,
+        port=API_PORT,
+        reload=API_RELOAD,
+        log_level="info",
+    )

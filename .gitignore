@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+
+# Vector store (large, rebuild with ingest.py)
+vectorstore/chroma_db/
+
+# Uploaded documents (user data, don't commit)
+data/documents/*.pdf
+data/documents/*.txt
+data/documents/*.docx
+# Keep the sample files
+!data/documents/employee_handbook.txt
+!data/documents/it_security_policy.md
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
