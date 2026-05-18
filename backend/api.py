@@ -79,8 +79,12 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://your-frontend.vercel.app"],        # * allows all IPs on your network
-    allow_credentials=True,    # must be False when using *
+    allow_origins=[
+        "http://localhost:5173",                          # local dev
+        "https://zensark-ai-assistant.vercel.app",       # ← your actual Vercel URL
+        "https://*.vercel.app",                          # all Vercel previews
+    ],
+    allow_credentials=False,    # must be False when using wildcard
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],

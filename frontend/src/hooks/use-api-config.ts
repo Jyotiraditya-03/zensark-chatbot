@@ -3,8 +3,8 @@
 // from another machine via an IP address.
 const pageHost = window.location.hostname;
 //export const API_BASE_URL = `${window.location.protocol}//${pageHost}:8000`;
-export const API_BASE_URL = "https://zensark-ai-assistant.onrender.com/";
-
+export const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 // Standard headers for JSON requests
 export const jsonHeaders = {
   "Content-Type": "application/json",
