@@ -7,7 +7,13 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
-      base: "/vercel_fronted_chatbot/",
     },
+  },
+  build: {
+    rollupOptions: {},
+    minify: true,
+  },
+  esbuild: {
+    logOverride: { "this-is-undefined-in-esm": "silent" },
   },
 });
