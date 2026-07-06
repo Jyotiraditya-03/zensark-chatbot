@@ -83,6 +83,7 @@ app.add_middleware(
         "http://localhost:5173",                          # local dev
         "https://zensark-ai-assistant.vercel.app",       # ← your actual Vercel URL
         "https://*.vercel.app",                          # all Vercel previews
+        "https://*.hf.space",                             # Hugging Face Spaces
     ],
     allow_credentials=False,    # must be False when using wildcard
     allow_methods=["*"],
@@ -609,6 +610,32 @@ async def reset_documents():
     except Exception as e:
         console.print(f"[red]Reset failed: {e}[/red]")
         raise HTTPException(status_code=500, detail=f"Reset failed: {str(e)}")
+
+
+# -- Serve built React frontend (single-container deployment) --
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend_dist"
+
+if FRONTEND_DIST.exists():
+    from fastapi.staticfiles import StaticFiles
+    from fastapi.responses import FileResponse
+
+    # Serve JS/CSS/images etc. under /assets
+    app.mount(
+        "/assets",
+        StaticFiles(directory=FRONTEND_DIST / "assets"),
+        name="frontend-assets",
+    )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_frontend(full_path: str):
+        """
+        Catch-all so client-side routing (wouter) works on refresh/deep links.
+        Registered last so it never shadows the API routes above.
+        """
+        candidate = FRONTEND_DIST / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST / "index.html")
 
 
 # -- Run directly ----------------------------------------------

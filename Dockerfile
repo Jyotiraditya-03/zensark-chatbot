@@ -1,3 +1,28 @@
+# ============================================================
+# Stage 1 — Build the React/Vite frontend
+# ============================================================
+FROM node:20-slim AS frontend-build
+
+WORKDIR /frontend
+
+COPY frontend/package.json frontend/package-lock.json ./
+# Using `npm install` rather than `npm ci`: the committed package-lock.json
+# is missing some optional esbuild platform entries, which makes `ci` fail.
+# Regenerate the lock file locally with `npm install` and commit it to
+# switch back to `npm ci` for reproducible builds.
+RUN npm install
+
+COPY frontend/ ./
+
+# Same-origin deployment: leave API base URL empty so the app
+# calls relative paths like /chat, /status, etc.
+ENV VITE_API_BASE_URL=""
+
+RUN npm run build
+
+# ============================================================
+# Stage 2 — Python backend, serving the built frontend too
+# ============================================================
 FROM python:3.11-slim
 
 WORKDIR /app
@@ -10,10 +35,22 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/
+COPY --from=frontend-build /frontend/dist ./frontend_dist
 
-RUN mkdir -p /app/vectorstore/chroma_db
-RUN mkdir -p /app/data/documents
+RUN mkdir -p /app/vectorstore/chroma_db /app/data/documents
 
-EXPOSE 8000
+# Hugging Face Spaces build/run as a non-root user (UID 1000).
+# Give that user ownership so writes (Chroma DB, HF model cache, uploads) succeed.
+RUN useradd -m -u 1000 appuser \
+    && mkdir -p /home/appuser/.cache \
+    && chown -R appuser:appuser /app /home/appuser
 
-CMD ["uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "8000"]
+ENV HF_HOME=/home/appuser/.cache/huggingface \
+    TRANSFORMERS_CACHE=/home/appuser/.cache/huggingface
+
+USER appuser
+
+# Hugging Face Spaces expects the app on port 7860 by default.
+EXPOSE 7860
+
+CMD ["uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "7860"]
