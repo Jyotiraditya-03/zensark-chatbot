@@ -4,7 +4,7 @@
 # What this does:
 #   1. Loads documents from the documents folder
 #   2. Supports: PDF (PyMuPDF), TXT, MD, DOCX, HTML
-#   3. Splits into overlapping chunks
+#   3. Splits into overlapping chunks (spaCy sentence-aware)
 #   4. Creates embeddings (HuggingFace)
 #   5. Stores in ChromaDB
 #
@@ -22,7 +22,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 from rich.table import Table
 from rich.panel import Panel
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+import spacy
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
@@ -188,20 +188,64 @@ def _load_html(path: Path) -> str:
 
 # ── Step 2: Split ─────────────────────────────────────────────
 
-def split_documents(documents: List[Document]) -> List[Document]:
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=CHUNK_SIZE,
-        chunk_overlap=CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ". ", " ", ""],
-        length_function=len,
-    )
-    chunks = splitter.split_documents(documents)
-    for i, chunk in enumerate(chunks):
-        chunk.metadata["chunk_id"]   = i
-        chunk.metadata["chunk_size"] = len(chunk.page_content)
+_nlp = None
 
-    console.print(f"\n[cyan]Chunking:[/cyan] {len(documents)} docs → {len(chunks)} chunks")
-    console.print(f"  Size: {CHUNK_SIZE} chars | Overlap: {CHUNK_OVERLAP}")
+
+def _get_sentencizer():
+    """
+    Blank spaCy pipeline + rule-based sentencizer only — no trained
+    model to download, so this stays fast and light for Docker builds.
+    """
+    global _nlp
+    if _nlp is None:
+        _nlp = spacy.blank("en")
+        _nlp.add_pipe("sentencizer")
+    return _nlp
+
+
+def split_documents(documents: List[Document]) -> List[Document]:
+    """
+    Sentence-aware chunking: group whole sentences (via spaCy) into
+    chunks up to CHUNK_SIZE chars, carrying the trailing ~CHUNK_OVERLAP
+    chars of each chunk into the next so context isn't lost at the cut.
+    A single sentence longer than CHUNK_SIZE is kept whole (not split further).
+    """
+    nlp = _get_sentencizer()
+    chunks: List[Document] = []
+
+    for doc in documents:
+        sentences = [s.text.strip() for s in nlp(doc.page_content).sents if s.text.strip()]
+
+        current: List[str] = []
+        current_len = 0
+
+        def flush():
+            text = " ".join(current)
+            chunks.append(Document(
+                page_content=text,
+                metadata={**doc.metadata, "chunk_id": len(chunks), "chunk_size": len(text)},
+            ))
+
+        for sentence in sentences:
+            if current and current_len + len(sentence) + 1 > CHUNK_SIZE:
+                flush()
+                overlap: List[str] = []
+                overlap_len = 0
+                for s in reversed(current):
+                    if overlap_len + len(s) > CHUNK_OVERLAP:
+                        break
+                    overlap.insert(0, s)
+                    overlap_len += len(s) + 1
+                current, current_len = overlap, overlap_len
+
+            current.append(sentence)
+            current_len += len(sentence) + 1
+
+        if current:
+            flush()
+
+    console.print(f"\n[cyan]Chunking (spaCy sentence-aware):[/cyan] {len(documents)} docs → {len(chunks)} chunks")
+    console.print(f"  Target size: {CHUNK_SIZE} chars | Overlap: {CHUNK_OVERLAP}")
     return chunks
 
 

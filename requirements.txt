@@ -7,12 +7,14 @@ python-multipart==0.0.12
 langchain==0.3.13
 langchain-community==0.3.13
 langchain-chroma==0.1.4
-langchain-text-splitters==0.3.3
 langchain-ollama==0.2.1
 langchain-groq==0.2.4
 
 # Vector DB
 chromadb==0.5.23
+
+# Chunking
+spacy==3.8.2
 
 # Embeddings
 sentence-transformers==3.3.1

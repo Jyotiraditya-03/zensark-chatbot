@@ -193,21 +193,15 @@ async def upload_documents(
         )
 
     from langchain_core.documents import Document
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-    from config import CHUNK_SIZE, CHUNK_OVERLAP, CHROMA_COLLECTION_NAME, VECTORSTORE_DIR
+    from config import CHROMA_COLLECTION_NAME, VECTORSTORE_DIR
     from retriever import get_embeddings
+    from ingest import split_documents
 
     import chromadb
 
     processed_files: List[str] = []
     failed_files: List[str] = []
     all_chunks: List[Document] = []
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=CHUNK_SIZE,
-        chunk_overlap=CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ". ", " ", ""],
-    )
 
     for upload_file in files:
         fname = upload_file.filename or "unknown"
@@ -256,11 +250,7 @@ async def upload_documents(
                 "file_type": file_type,
             },
         )
-        chunks = splitter.split_documents([raw_doc])
-
-        # Tag each chunk with index
-        for i, chunk in enumerate(chunks):
-            chunk.metadata["chunk_id"] = i
+        chunks = split_documents([raw_doc])
 
         all_chunks.extend(chunks)
         processed_files.append(fname)
