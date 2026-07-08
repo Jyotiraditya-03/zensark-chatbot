@@ -6,12 +6,14 @@ python-multipart==0.0.12
 # LangChain
 langchain==0.3.13
 langchain-community==0.3.13
-langchain-chroma==0.1.4
 langchain-ollama==0.2.1
 langchain-groq==0.2.4
+# Range, not exact pin: langchain-pinecone bundles its own pinecone-client
+# version requirement, so let pip resolve a mutually compatible pair.
+langchain-pinecone>=0.2.0,<0.3.0
 
 # Vector DB
-chromadb==0.5.23
+pinecone>=5.0.0,<6.0.0
 
 # Chunking
 spacy==3.8.2

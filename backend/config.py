@@ -12,11 +12,9 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # ── Paths ────────────────────────────────────────────────────
-DOCUMENTS_DIR   = BASE_DIR / "data" / "documents"
-VECTORSTORE_DIR = BASE_DIR / "vectorstore" / "chroma_db"
+DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
 
 DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
-VECTORSTORE_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Ollama fallback Settings ──────────────────────────────────
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -32,8 +30,11 @@ USE_GROQ_API = os.getenv("USE_GROQ_API", "false").lower() == "true"
 # ── Embedding Settings ────────────────────────────────────────
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 
-# ── ChromaDB Settings ─────────────────────────────────────────
-CHROMA_COLLECTION_NAME = os.getenv("CHROMA_COLLECTION_NAME", "company_knowledge")
+# ── Pinecone Settings ──────────────────────────────────────────
+PINECONE_API_KEY   = os.getenv("PINECONE_API_KEY", "")
+PINECONE_INDEX_NAME = os.getenv("PINECONE_INDEX_NAME", "zensark-knowledge")
+PINECONE_CLOUD      = os.getenv("PINECONE_CLOUD", "aws")
+PINECONE_REGION     = os.getenv("PINECONE_REGION", "us-east-1")
 
 # ── Text Splitting Settings ───────────────────────────────────
 CHUNK_SIZE    = int(os.getenv("CHUNK_SIZE", "400"))

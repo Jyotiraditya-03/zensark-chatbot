@@ -37,10 +37,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ ./backend/
 COPY --from=frontend-build /frontend/dist ./frontend_dist
 
-RUN mkdir -p /app/vectorstore/chroma_db /app/data/documents
+RUN mkdir -p /app/data/documents
 
 # Hugging Face Spaces build/run as a non-root user (UID 1000).
-# Give that user ownership so writes (Chroma DB, HF model cache, uploads) succeed.
+# Give that user ownership so writes (HF model cache, uploads) succeed.
 RUN useradd -m -u 1000 appuser \
     && mkdir -p /home/appuser/.cache \
     && chown -R appuser:appuser /app /home/appuser

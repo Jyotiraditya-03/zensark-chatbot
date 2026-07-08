@@ -17,7 +17,6 @@
 
 import sys
 import uuid
-import shutil
 import asyncio
 import tempfile
 from pathlib import Path
@@ -193,11 +192,7 @@ async def upload_documents(
         )
 
     from langchain_core.documents import Document
-    from config import CHROMA_COLLECTION_NAME, VECTORSTORE_DIR
-    from retriever import get_embeddings
     from ingest import split_documents
-
-    import chromadb
 
     processed_files: List[str] = []
     failed_files: List[str] = []
@@ -268,29 +263,19 @@ async def upload_documents(
             },
         )
 
-    # -- Embed + store in Chroma -------------------------------
+    # -- Embed + store in Pinecone ------------------------------
     try:
-        from langchain_chroma import Chroma
-        from retriever import get_vectorstore, get_chroma_client
+        from retriever import get_vectorstore, clear_vectorstore
 
         if not append:
-            # Delete existing collection then recreate
-            try:
-                client = get_chroma_client()
-                client.delete_collection(CHROMA_COLLECTION_NAME)
-                console.print("[yellow]  Cleared existing collection[/yellow]")
-                # Force reload vectorstore singleton after deletion
-                import retriever
-                retriever._vectorstore = None
-            except Exception:
-                pass
+            clear_vectorstore()
 
         vectorstore = get_vectorstore(force_create=True)
         if vectorstore is None:
             raise RuntimeError("Could not initialize vector store")
 
         vectorstore.add_documents(all_chunks)
-        console.print(f"[green][OK] Stored {len(all_chunks)} chunks in ChromaDB[/green]")
+        console.print(f"[green][OK] Stored {len(all_chunks)} chunks in Pinecone[/green]")
 
         # Reload retriever so next chat uses new docs
         chain = get_rag_chain()
@@ -566,8 +551,7 @@ async def get_suggestions():
 
 @app.delete("/documents", tags=["Documents"])
 async def reset_documents():
-    from config import VECTORSTORE_DIR
-    import retriever, gc, time
+    from retriever import clear_vectorstore
 
     try:
         try:
@@ -576,15 +560,7 @@ async def reset_documents():
         except Exception:
             pass
 
-        retriever._vectorstore = None
-
-        gc.collect()
-        time.sleep(1.0)
-
-        if VECTORSTORE_DIR.exists():
-            shutil.rmtree(VECTORSTORE_DIR, ignore_errors=True)
-
-        VECTORSTORE_DIR.mkdir(parents=True, exist_ok=True)
+        clear_vectorstore()
 
         if DOCUMENTS_DIR.exists():
             for f in DOCUMENTS_DIR.iterdir():

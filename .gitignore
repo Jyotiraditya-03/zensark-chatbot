@@ -15,9 +15,6 @@ build/
 # Environment
 .env
 
-# Vector store (large, rebuild with ingest.py)
-vectorstore/chroma_db/
-
 # Uploaded documents (user data, don't commit)
 data/documents/*.pdf
 data/documents/*.txt

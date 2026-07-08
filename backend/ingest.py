@@ -6,7 +6,7 @@
 #   2. Supports: PDF (PyMuPDF), TXT, MD, DOCX, HTML
 #   3. Splits into overlapping chunks (spaCy sentence-aware)
 #   4. Creates embeddings (HuggingFace)
-#   5. Stores in ChromaDB
+#   5. Stores in Pinecone
 #
 # Run: python backend/ingest.py
 # ============================================================
@@ -24,18 +24,19 @@ from rich.panel import Panel
 
 import spacy
 from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain_chroma import Chroma
+from langchain_pinecone import PineconeVectorStore
 from langchain_core.documents import Document
 
 sys.path.append(str(Path(__file__).parent))
 from config import (
     DOCUMENTS_DIR,
-    VECTORSTORE_DIR,
     EMBEDDING_MODEL,
-    CHROMA_COLLECTION_NAME,
+    PINECONE_API_KEY,
+    PINECONE_INDEX_NAME,
     CHUNK_SIZE,
     CHUNK_OVERLAP,
 )
+from retriever import get_pinecone_client, clear_vectorstore, _index_exists, _create_index
 
 console = Console()
 
@@ -253,9 +254,8 @@ def split_documents(documents: List[Document]) -> List[Document]:
 
 def create_vectorstore(
     chunks: List[Document],
-    persist_dir: Path,
     reset: bool = False,
-) -> Chroma:
+) -> PineconeVectorStore:
     console.print(f"\n[cyan]Loading embedding model: {EMBEDDING_MODEL}[/cyan]")
 
     embeddings = HuggingFaceEmbeddings(
@@ -264,37 +264,33 @@ def create_vectorstore(
         encode_kwargs={"normalize_embeddings": True},
     )
 
-    if reset and persist_dir.exists():
-        import shutil
-        shutil.rmtree(persist_dir)
+    pc = get_pinecone_client()
+    if not _index_exists(pc):
+        _create_index(pc)
+    elif reset:
+        clear_vectorstore()
         console.print("  [yellow]Cleared existing vector store[/yellow]")
-        persist_dir.mkdir(parents=True, exist_ok=True)
 
-    console.print(f"[cyan]Creating vector store at: {persist_dir}[/cyan]")
+    console.print(f"[cyan]Storing into Pinecone index: {PINECONE_INDEX_NAME}[/cyan]")
 
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}"), BarColumn(), console=console) as progress:
         task = progress.add_task(f"Embedding {len(chunks)} chunks...", total=None)
 
-        import chromadb
-        chroma_client = chromadb.PersistentClient(
-            path=str(persist_dir),
-            settings=chromadb.Settings(anonymized_telemetry=False),
-        )
-        vectorstore = Chroma.from_documents(
+        vectorstore = PineconeVectorStore.from_documents(
             documents=chunks,
             embedding=embeddings,
-            collection_name=CHROMA_COLLECTION_NAME,
-            client=chroma_client,
+            index_name=PINECONE_INDEX_NAME,
+            pinecone_api_key=PINECONE_API_KEY,
         )
         progress.update(task, completed=True, description="[green]Embedding complete!")
 
-    console.print(f"  [green]✓[/green] Stored {len(chunks)} chunks in ChromaDB")
+    console.print(f"  [green]✓[/green] Stored {len(chunks)} chunks in Pinecone")
     return vectorstore
 
 
 # ── Step 4: Verify ────────────────────────────────────────────
 
-def verify_vectorstore(vectorstore: Chroma) -> None:
+def verify_vectorstore(vectorstore: PineconeVectorStore) -> None:
     console.print("\n[cyan]Verifying vector store...[/cyan]")
     try:
         results = vectorstore.similarity_search("company", k=2)
@@ -315,15 +311,13 @@ def verify_vectorstore(vectorstore: Chroma) -> None:
 
 def run_ingestion(
     docs_dir: Optional[Path] = None,
-    vectorstore_dir: Optional[Path] = None,
     reset: bool = False,
 ) -> bool:
-    docs_dir        = docs_dir        or DOCUMENTS_DIR
-    vectorstore_dir = vectorstore_dir or VECTORSTORE_DIR
+    docs_dir = docs_dir or DOCUMENTS_DIR
 
     console.print(Panel.fit(
         "[bold cyan]Zensark AI — Document Ingestion v2[/bold cyan]\n"
-        "Load → Chunk → Embed → Store in ChromaDB\n"
+        "Load → Chunk → Embed → Store in Pinecone\n"
         "Supports: PDF · DOCX · TXT · HTML · MD",
         border_style="cyan",
     ))
@@ -339,7 +333,7 @@ def run_ingestion(
         console.print("[red]No chunks created.[/red]")
         return False
 
-    vectorstore = create_vectorstore(chunks, vectorstore_dir, reset=reset)
+    vectorstore = create_vectorstore(chunks, reset=reset)
     verify_vectorstore(vectorstore)
 
     elapsed = time.time() - start_time
