@@ -19,6 +19,8 @@ jobs:
           # history: the Hugging Face Space is just a deployment mirror,
           # and old commits still contain large files (e.g. node_modules,
           # before it was gitignored) that exceed HF's 10MB git file limit.
+          git config user.email "actions@github.com"
+          git config user.name "GitHub Actions"
           git checkout --orphan hf-deploy
           git add -A
           git commit -q -m "Deploy ${{ github.sha }}"
