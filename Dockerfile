@@ -32,6 +32,10 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
+# sentence-transformers pulls in PyTorch; installing the CPU-only build
+# first (instead of the ~2GB default GPU build) keeps the image small
+# and the build fast enough to not time out on free-tier hardware.
+RUN pip install --no-cache-dir torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/ ./backend/
