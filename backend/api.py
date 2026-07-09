@@ -143,11 +143,8 @@ class UploadDocumentsResponse(BaseModel):
 
 
 # -- Health ----------------------------------------------------
-
-@app.get("/", tags=["Health"])
-async def root():
-    return {"message": "Zensark AI Assistant v2 is running", "docs": "/docs"}
-
+# No route at "/" - it's left free for the catch-all below to serve
+# the frontend's index.html there instead.
 
 @app.get("/status", response_model=StatusResponse, tags=["Health"])
 async def get_status():
