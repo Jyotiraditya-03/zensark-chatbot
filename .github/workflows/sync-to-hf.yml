@@ -10,12 +10,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Push to Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
+          # Push a single squashed commit (orphan branch) instead of full
+          # history: the Hugging Face Space is just a deployment mirror,
+          # and old commits still contain large files (e.g. node_modules,
+          # before it was gitignored) that exceed HF's 10MB git file limit.
+          git checkout --orphan hf-deploy
+          git add -A
+          git commit -q -m "Deploy ${{ github.sha }}"
           git remote add hf https://Kakinadakiran85643:${HF_TOKEN}@huggingface.co/spaces/Kakinadakiran85643/Zensark_AI_Assistant
-          git push hf HEAD:main --force
+          git push hf hf-deploy:main --force
