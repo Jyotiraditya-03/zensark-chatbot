@@ -18,6 +18,13 @@
 import sys
 import uuid
 import asyncio
+import mimetypes
+
+# Minimal Docker base images can lack a full /etc/mime.types, so Python's
+# mimetypes module falls back to a generic type for .css/.js - browsers
+# then refuse to apply them (stylesheet loads as 200 OK but has no effect).
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/javascript", ".js")
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
