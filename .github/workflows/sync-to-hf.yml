@@ -10,10 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
-      - uses: huggingface/hub-sync@v0.1.0
-        with: 
-          github_repo_id: ${{ github.repository }}
-          huggingface_repo_id: Kakinadakiran85643/Zensark_AI_Assistant
-          hf_token: ${{ secrets.HF_TOKEN }}
-          space_sdk: docker
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          git remote add hf https://Kakinadakiran85643:${HF_TOKEN}@huggingface.co/spaces/Kakinadakiran85643/Zensark_AI_Assistant
+          git push hf HEAD:main --force
