@@ -87,8 +87,6 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",                          # local dev
-        "https://zensark-ai-assistant.vercel.app",       # ← your actual Vercel URL
-        "https://*.vercel.app",                          # all Vercel previews
         "https://*.hf.space",                             # Hugging Face Spaces
     ],
     allow_credentials=False,    # must be False when using wildcard
