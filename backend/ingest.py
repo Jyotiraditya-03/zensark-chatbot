@@ -5,7 +5,7 @@
 #   1. Loads documents from the documents folder
 #   2. Supports: PDF (PyMuPDF), TXT, MD, DOCX, HTML
 #   3. Splits into overlapping chunks (spaCy sentence-aware)
-#   4. Creates embeddings (HuggingFace)
+#   4. Creates embeddings (Pinecone-hosted llama-text-embed-v2)
 #   5. Stores in Pinecone
 #
 # Run: python backend/ingest.py
@@ -23,8 +23,7 @@ from rich.table import Table
 from rich.panel import Panel
 
 import spacy
-from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain_pinecone import PineconeVectorStore
+from langchain_pinecone import PineconeVectorStore, PineconeEmbeddings
 from langchain_core.documents import Document
 
 sys.path.append(str(Path(__file__).parent))
@@ -258,10 +257,10 @@ def create_vectorstore(
 ) -> PineconeVectorStore:
     console.print(f"\n[cyan]Loading embedding model: {EMBEDDING_MODEL}[/cyan]")
 
-    embeddings = HuggingFaceEmbeddings(
-        model_name=EMBEDDING_MODEL,
-        model_kwargs={"device": "cpu"},
-        encode_kwargs={"normalize_embeddings": True},
+    embeddings = PineconeEmbeddings(
+        model=EMBEDDING_MODEL,
+        pinecone_api_key=PINECONE_API_KEY,
+        batch_size=96,
     )
 
     pc = get_pinecone_client()

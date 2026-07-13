@@ -27,8 +27,9 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_MODEL   = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
 USE_GROQ_API = os.getenv("USE_GROQ_API", "false").lower() == "true"
 
-# ── Embedding Settings ────────────────────────────────────────
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+# ── Embedding Settings ──────────────────────────────────────────
+# Hosted by Pinecone (Inference API) — no local model download needed.
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "llama-text-embed-v2")
 
 # ── Pinecone Settings ──────────────────────────────────────────
 PINECONE_API_KEY   = os.getenv("PINECONE_API_KEY", "")

@@ -41,7 +41,7 @@ Zensark AI Assistant is a full-stack RAG chatbot:
 - **Frontend**: React + Vite + TypeScript single-page app, served by the same backend container (same-origin deployment — no separate frontend host needed).
 - **Vector store**: Pinecone (serverless, cloud-hosted) — stores document embeddings persistently, independent of the app container's lifecycle.
 - **LLM**: Groq API (`llama-3.1-8b-instant` by default) for fast, low-latency generation, with an optional local Ollama fallback.
-- **Embeddings**: `sentence-transformers/all-MiniLM-L6-v2` (384-dim, runs on CPU, ~90MB).
+- **Embeddings**: `llama-text-embed-v2` (1024-dim), hosted by Pinecone's Inference API — no local model download.
 
 The whole thing ships as a single Docker image (frontend built and baked in, backend serves both the API and the static frontend files), which is what runs on Hugging Face Spaces.
 
@@ -92,9 +92,8 @@ The whole thing ships as a single Docker image (frontend built and baked in, bac
 **Backend** (`backend/`, Python 3.11)
 - FastAPI + Uvicorn — web framework/server
 - LangChain (`langchain`, `langchain-community`, `langchain-groq`, `langchain-ollama`, `langchain-pinecone`) — LLM/retriever orchestration
-- Pinecone (`pinecone` client) — vector database
+- Pinecone (`pinecone` client) — vector database, also hosts the embedding model (Inference API)
 - spaCy — sentence-aware text chunking
-- `sentence-transformers` — embedding model runtime
 - PyMuPDF (`pymupdf`), `python-docx`, `beautifulsoup4` — document text extraction
 - Pydantic — request/response validation
 - Rich — colored console logging
@@ -155,7 +154,7 @@ zensark-ai-assistant/
 1. A file is uploaded via `POST /upload-documents` (or the Admin panel in the UI).
 2. `document_processor.py` extracts plain text based on file type (PyMuPDF for PDF, python-docx for DOCX, BeautifulSoup for HTML, direct read for TXT/MD).
 3. `ingest.py`'s `split_documents()` runs the text through a blank spaCy pipeline with just a rule-based sentencizer (no heavy language model download — fast, lightweight), grouping whole sentences into chunks up to `CHUNK_SIZE` characters, carrying the trailing `CHUNK_OVERLAP` characters of context into the next chunk.
-4. Each chunk is embedded using `all-MiniLM-L6-v2` (via `sentence-transformers`, run on CPU) and upserted into the Pinecone index (auto-created on first use if it doesn't exist, dimension 384, cosine similarity, AWS serverless).
+4. Each chunk is embedded using `llama-text-embed-v2` (via Pinecone's Inference API) and upserted into the Pinecone index (auto-created on first use if it doesn't exist, dimension 1024, cosine similarity, AWS serverless).
 
 ### Answering a question
 
@@ -178,7 +177,7 @@ Copy `.env.example` to `.env` for local development. **On the deployed Hugging F
 | `LLM_MODEL` | `llama3` | Ollama model name (fallback path). |
 | `LLM_TEMPERATURE` | `0.1` | Sampling temperature for the LLM. |
 | `LLM_MAX_TOKENS` | `512` | Max tokens per response. |
-| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | HuggingFace sentence-transformers model for embeddings. |
+| `EMBEDDING_MODEL` | `llama-text-embed-v2` | Pinecone-hosted embedding model (via Inference API, uses `PINECONE_API_KEY`). |
 | `PINECONE_API_KEY` | _(empty)_ | Your Pinecone API key. **Secret.** |
 | `PINECONE_INDEX_NAME` | `zensark-knowledge` | Pinecone index name (auto-created if missing). |
 | `PINECONE_CLOUD` | `aws` | Cloud provider for Pinecone's serverless index spec. |

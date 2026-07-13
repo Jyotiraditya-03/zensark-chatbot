@@ -15,8 +15,7 @@ from typing import List, Optional, Tuple
 from rich.console import Console
 from rich.table import Table
 
-from langchain_community.embeddings import HuggingFaceEmbeddings
-from langchain_pinecone import PineconeVectorStore
+from langchain_pinecone import PineconeVectorStore, PineconeEmbeddings
 from pinecone import Pinecone, ServerlessSpec
 from langchain_core.documents import Document
 from langchain_core.vectorstores import VectorStoreRetriever
@@ -34,28 +33,31 @@ from config import (
 
 console = Console()
 
-# all-MiniLM-L6-v2 produces 384-dim embeddings; the Pinecone index
-# must be created with this exact dimension to accept them.
-EMBEDDING_DIM = 384
+# llama-text-embed-v2 (Pinecone-hosted) produces 1024-dim embeddings;
+# the Pinecone index must be created with this exact dimension to accept them.
+EMBEDDING_DIM = 1024
 
 # Global singletons - loaded once, reused across all requests
 _vectorstore: Optional[PineconeVectorStore] = None
-_embeddings:  Optional[HuggingFaceEmbeddings] = None
+_embeddings:  Optional[PineconeEmbeddings] = None
 _pinecone_client: Optional[Pinecone] = None
 
 
-def get_embeddings() -> HuggingFaceEmbeddings:
+def get_embeddings() -> PineconeEmbeddings:
     """
     Load embedding model exactly once (singleton).
-    all-MiniLM-L6-v2: 384-dim, ~22 MB, fast on CPU.
+    llama-text-embed-v2: 1024-dim, hosted by Pinecone (no local model download).
+    batch_size is set explicitly because langchain-pinecone only has a
+    built-in default for a couple of model names and leaves it as None
+    (=> TypeError on embed_documents) for anything else, including this model.
     """
     global _embeddings
     if _embeddings is None:
         console.print(f"[cyan]Loading embedding model: {EMBEDDING_MODEL}[/cyan]")
-        _embeddings = HuggingFaceEmbeddings(
-            model_name=EMBEDDING_MODEL,
-            model_kwargs={"device": "cpu"},
-            encode_kwargs={"normalize_embeddings": True},
+        _embeddings = PineconeEmbeddings(
+            model=EMBEDDING_MODEL,
+            pinecone_api_key=PINECONE_API_KEY,
+            batch_size=96,
         )
         console.print("[green][OK] Embedding model loaded[/green]")
     return _embeddings
