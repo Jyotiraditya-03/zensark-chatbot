@@ -47,9 +47,11 @@ def get_embeddings() -> PineconeEmbeddings:
     """
     Load embedding model exactly once (singleton).
     llama-text-embed-v2: 1024-dim, hosted by Pinecone (no local model download).
-    batch_size is set explicitly because langchain-pinecone only has a
-    built-in default for a couple of model names and leaves it as None
-    (=> TypeError on embed_documents) for anything else, including this model.
+    batch_size/document_params/query_params are set explicitly because
+    langchain-pinecone only has built-in defaults for a couple of model
+    names (e.g. multilingual-e5-large) and leaves them unset for anything
+    else, including this model - which then errors (missing input_type /
+    TypeError on batch_size) when calling Pinecone's inference API.
     """
     global _embeddings
     if _embeddings is None:
@@ -58,6 +60,8 @@ def get_embeddings() -> PineconeEmbeddings:
             model=EMBEDDING_MODEL,
             pinecone_api_key=PINECONE_API_KEY,
             batch_size=96,
+            document_params={"input_type": "passage", "truncate": "END"},
+            query_params={"input_type": "query", "truncate": "END"},
         )
         console.print("[green][OK] Embedding model loaded[/green]")
     return _embeddings

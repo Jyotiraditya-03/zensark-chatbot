@@ -261,6 +261,8 @@ def create_vectorstore(
         model=EMBEDDING_MODEL,
         pinecone_api_key=PINECONE_API_KEY,
         batch_size=96,
+        document_params={"input_type": "passage", "truncate": "END"},
+        query_params={"input_type": "query", "truncate": "END"},
     )
 
     pc = get_pinecone_client()
