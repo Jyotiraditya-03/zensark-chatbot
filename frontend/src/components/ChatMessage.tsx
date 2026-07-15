@@ -109,15 +109,6 @@ export function ChatMessage({ message, index = 0 }: ChatMessageProps) {
             <div className="whitespace-pre-wrap">{message.content}</div>
           </div>
         )}
-
-        {/* Retrieved chunks count (AI only) */}
-        {isAI && !!message.retrieved_chunks && message.retrieved_chunks > 0 && (
-          <div className="px-1">
-            <span className="text-[10px] text-muted-foreground/40">
-              {message.retrieved_chunks} chunks retrieved
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Avatar – right for user */}
