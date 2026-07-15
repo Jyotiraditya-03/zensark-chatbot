@@ -510,9 +510,10 @@ async def list_documents():
 @app.get("/suggestions", tags=["Chat"])
 async def get_suggestions():
     """Generate dynamic suggestions based on indexed documents."""
-    from retriever import get_vectorstore
-    from config import GENERAL_SYSTEM_PROMPT
-    
+    from retriever import get_vectorstore, search_documents
+
+    FALLBACK = ["What is in these documents?", "Summarize the main points", "What are the key takeaways?"]
+
     vs = get_vectorstore()
     if vs is None:
         return {"suggestions": [
@@ -520,31 +521,46 @@ async def get_suggestions():
             "What can this assistant do?",
             "Tell me about Zensark"
         ]}
-    
+
     try:
-        # Get a few random chunks to generate questions from
-        docs = vs.similarity_search("", k=3)
+        # Pull a broader sample so the LLM has enough real material to draw
+        # specific, well-supported questions from (not just 3 arbitrary chunks).
+        docs = vs.similarity_search("", k=8)
         if not docs:
             return {"suggestions": ["No documents indexed yet."]}
-            
-        context = "\n".join([d.page_content for d in docs])
-        prompt = f"""Based on the following document snippets, generate 3 short, specific questions that can be answered using this information.
+
+        context = "\n\n".join(d.page_content for d in docs)
+        prompt = f"""Based on the following document snippets, generate 5 short, specific questions that can be answered using this information.
+        Use similar wording and terminology as the source text itself, rather than creative paraphrasing, so each question stays closely matched to its source passage.
         Return ONLY the questions, one per line, no numbers.
-        
+
         Context:
         {context}
-        
+
         Questions:"""
-        
+
         chain = get_rag_chain()
         res = await asyncio.to_thread(chain.llm.invoke, prompt)
         content = res.content if hasattr(res, "content") else str(res)
-        
-        suggestions = [s.strip() for s in content.strip().split("\n") if s.strip()][:3]
-        # Fallback if generation fails or is too short
+
+        candidates = [s.strip() for s in content.strip().split("\n") if s.strip()]
+
+        # Validate each candidate against the real retrieval pipeline before
+        # suggesting it - a question can sound plausible to the LLM but fail
+        # to find its own source once phrased differently from the chunk it
+        # was generated from. Only keep ones that actually retrieve well.
+        MIN_SCORE = 0.4
+        suggestions: List[str] = []
+        for candidate in candidates:
+            results = await asyncio.to_thread(search_documents, candidate, 1)
+            if results and results[0][1] >= MIN_SCORE:
+                suggestions.append(candidate)
+            if len(suggestions) == 3:
+                break
+
         if len(suggestions) < 2:
-             suggestions = ["What is in these documents?", "Summarize the main points", "What are the key takeaways?"]
-             
+            suggestions = FALLBACK
+
         return {"suggestions": suggestions}
     except Exception as e:
         console.print(f"[red]Failed to generate suggestions: {e}[/red]")
