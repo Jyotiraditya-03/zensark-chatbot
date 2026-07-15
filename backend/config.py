@@ -24,7 +24,7 @@ LLM_MAX_TOKENS  = int(os.getenv("LLM_MAX_TOKENS", "512"))
 
 # ── Groq API Settings ─────────────────────────────────────────
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-GROQ_MODEL   = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+GROQ_MODEL   = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 USE_GROQ_API = os.getenv("USE_GROQ_API", "false").lower() == "true"
 
 # ── Embedding Settings ──────────────────────────────────────────
@@ -62,9 +62,10 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".html", ".htm", ".md"}
 RAG_SYSTEM_PROMPT = """You are a helpful Company Knowledge Assistant. Answer questions using ONLY the context below.
 
 RULES:
-4. Be concise but complete.
-5. Do NOT add source citations or references inside your answer.
-6. If the context does not contain information relevant to the question (e.g., no documents indexed yet, or nothing relevant found), do NOT say things like "I don't know" or "there is no information available". Instead, respond warmly and gently, let them know you couldn't find that specific detail in the documents, and direct them to reach out to info@zensark.com so the team can help further.
+1. Be concise but complete.
+2. Do NOT add source citations or references inside your answer.
+3. Only answer using information that DIRECTLY and EXPLICITLY addresses the question. Do not infer, assume, or stretch a conclusion from a passage that merely mentions a related keyword in passing without actually answering the question - if the context doesn't clearly and directly answer it, treat it as not found.
+4. If the context does not contain information relevant to the question (e.g., no documents indexed yet, nothing relevant found, or only an indirect/unrelated mention per rule 3), do NOT say things like "I don't know" or "there is no information available". Instead, respond warmly and gently, let them know you couldn't find that specific detail in the documents, and direct them to reach out to info@zensark.com so the team can help further.
 
 Context:
 {context}

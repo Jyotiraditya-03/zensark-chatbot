@@ -40,7 +40,7 @@ Zensark AI Assistant is a full-stack RAG chatbot:
 - **Backend**: FastAPI (Python) serving a REST API, running the retrieval + LLM pipeline.
 - **Frontend**: React + Vite + TypeScript single-page app, served by the same backend container (same-origin deployment — no separate frontend host needed).
 - **Vector store**: Pinecone (serverless, cloud-hosted) — stores document embeddings persistently, independent of the app container's lifecycle.
-- **LLM**: Groq API (`llama-3.1-8b-instant` by default) for fast, low-latency generation, with an optional local Ollama fallback.
+- **LLM**: Groq API (`llama-3.3-70b-versatile` by default) for fast, low-latency generation, with an optional local Ollama fallback.
 - **Embeddings**: `llama-text-embed-v2` (1024-dim), hosted by Pinecone's Inference API — no local model download.
 
 The whole thing ships as a single Docker image (frontend built and baked in, backend serves both the API and the static frontend files), which is what runs on Hugging Face Spaces.
@@ -161,7 +161,7 @@ zensark-ai-assistant/
 1. `POST /chat` or `/chat/stream` receives a question + session ID.
 2. `rag_chain.py` first checks if it's general chit-chat (greeting, thanks, "who are you", etc. — pattern-matched in `_is_general_query`). If so, it skips retrieval entirely and answers directly via the LLM using `GENERAL_SYSTEM_PROMPT`.
 3. Otherwise, it retrieves the top-k most similar chunks from Pinecone (`RETRIEVER_TOP_K`, similarity or MMR search), formats them as context, and builds a prompt (`RAG_SYSTEM_PROMPT`) combining that context, the conversation history, and the question.
-4. The prompt goes to Groq's `llama-3.1-8b-instant` (or Ollama locally, if Groq isn't configured). The answer streams back to the UI token-by-token (`/chat/stream`) or as a single response (`/chat`).
+4. The prompt goes to Groq's `llama-3.3-70b-versatile` (or Ollama locally, if Groq isn't configured). The answer streams back to the UI token-by-token (`/chat/stream`) or as a single response (`/chat`).
 5. Source file names (and page numbers, for PDFs) are extracted from the retrieved chunks' metadata and returned alongside the answer.
 
 ## Environment Variables
@@ -172,7 +172,7 @@ Copy `.env.example` to `.env` for local development. **On the deployed Hugging F
 |---|---|---|
 | `USE_GROQ_API` | `false` | Set `true` to use Groq as the LLM (recommended). If `false` or the key is missing, falls back to Ollama. |
 | `GROQ_API_KEY` | _(empty)_ | Your Groq API key. **Secret — never commit a real value.** |
-| `GROQ_MODEL` | `llama-3.1-8b-instant` | Groq model name. |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model name. |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama server URL, used only if Groq isn't active. |
 | `LLM_MODEL` | `llama3` | Ollama model name (fallback path). |
 | `LLM_TEMPERATURE` | `0.1` | Sampling temperature for the LLM. |
