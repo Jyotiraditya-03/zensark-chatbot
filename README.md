@@ -12,7 +12,7 @@ pinned: false
 
 A company knowledge assistant powered by RAG (Retrieval-Augmented Generation). Upload internal documents (policies, handbooks, guides) and employees can ask natural-language questions and get answers grounded in that content — with source citations, conversation memory, and a graceful fallback to general chit-chat for non-document questions.
 
-Live deployment: Hugging Face Space `Kakinadakiran85643/Zensark_AI_Assistant`, auto-synced from this repo's `main` branch via GitHub Actions.
+Live deployment: Hugging Face Space `ZensarkHRAssistant/Zensark_AI_Assistant`, auto-synced from this repo's `main` branch via GitHub Actions.
 
 ---
 

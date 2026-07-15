@@ -24,5 +24,5 @@ jobs:
           git checkout --orphan hf-deploy
           git add -A
           git commit -q -m "Deploy ${{ github.sha }}"
-          git remote add hf https://Kakinadakiran85643:${HF_TOKEN}@huggingface.co/spaces/Kakinadakiran85643/Zensark_AI_Assistant
+          git remote add hf https://ZensarkHRAssistant:${HF_TOKEN}@huggingface.co/spaces/ZensarkHRAssistant/Zensark_AI_Assistant
           git push hf hf-deploy:main --force
