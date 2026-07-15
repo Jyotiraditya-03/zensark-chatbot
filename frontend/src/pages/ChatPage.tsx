@@ -10,7 +10,12 @@ import {
 import type { ChatMessage as ChatMessageType } from "@/hooks/use-chat";
 import { motion, AnimatePresence } from "framer-motion";
 import { useSession } from "@/hooks/use-session";
-import { useChatHistory, useSendChat, useStreamChat } from "@/hooks/use-chat";
+import {
+  useChatHistory,
+  useSendChat,
+  useStreamChat,
+  useSuggestions,
+} from "@/hooks/use-chat";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatMessage } from "@/components/ChatMessage";
 import { useRole } from "@/hooks/use-role";
@@ -168,11 +173,14 @@ export default function ChatPage() {
     refetch,
   } = useChatHistory(sessionId);
 
-  const suggestions = [
-    "What is the remote work policy?",
-    "Summarize the IT security requirements",
-    "Who do I contact for HR support?",
-  ];
+  const { data: suggestionsData } = useSuggestions();
+  const suggestions = suggestionsData?.suggestions?.length
+    ? suggestionsData.suggestions
+    : [
+        "What is the remote work policy?",
+        "Summarize the IT security requirements",
+        "Who do I contact for HR support?",
+      ];
 
   const sendMutation = useSendChat();
   const streamMutation = useStreamChat();
