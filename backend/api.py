@@ -42,6 +42,7 @@ sys.path.append(str(Path(__file__).parent))
 from config import (
     DOCUMENTS_DIR, LLM_MODEL, EMBEDDING_MODEL,
     MAX_UPLOAD_FILES, MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS,
+    USE_GROQ_API, GROQ_API_KEY, GROQ_MODEL,
 )
 from rag_chain import get_rag_chain, ConversationMemory, RAGResponse
 from retriever import get_vectorstore_stats, reload_vectorstore
@@ -154,9 +155,10 @@ class UploadDocumentsResponse(BaseModel):
 @app.get("/status", response_model=StatusResponse, tags=["Health"])
 async def get_status():
     vs_stats = get_vectorstore_stats()
+    active_llm = GROQ_MODEL if (USE_GROQ_API and GROQ_API_KEY) else LLM_MODEL
     return StatusResponse(
         status="ready" if vs_stats["status"] == "ready" else "degraded",
-        llm_model=LLM_MODEL,
+        llm_model=active_llm,
         embedding_model=EMBEDDING_MODEL,
         vector_store=vs_stats,
         active_sessions=len(sessions),
