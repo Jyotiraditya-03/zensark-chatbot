@@ -509,10 +509,9 @@ async def list_documents():
 
 @app.get("/suggestions", tags=["Chat"])
 async def get_suggestions():
-    """Generate dynamic suggestions based on indexed documents."""
-    from retriever import get_vectorstore, search_documents
-
-    FALLBACK = ["What is in these documents?", "Summarize the main points", "What are the key takeaways?"]
+    """Generate dynamic suggestions grounded in a random sample of indexed chunks."""
+    import random
+    from retriever import get_vectorstore
 
     vs = get_vectorstore()
     if vs is None:
@@ -523,43 +522,35 @@ async def get_suggestions():
         ]}
 
     try:
-        # Pull a broader sample so the LLM has enough real material to draw
-        # specific, well-supported questions from (not just 3 arbitrary chunks).
-        docs = vs.similarity_search("", k=8)
-        if not docs:
+        # Pull a wider pool of chunks, then randomly pick 3 - so refreshing
+        # this actually surfaces different questions instead of always the
+        # same first few chunks the vector store happens to return.
+        pool = vs.similarity_search("", k=20)
+        if not pool:
             return {"suggestions": ["No documents indexed yet."]}
 
-        context = "\n\n".join(d.page_content for d in docs)
-        prompt = f"""Based on the following document snippets, generate 5 short, specific questions that can be answered using this information.
-        Use similar wording and terminology as the source text itself, rather than creative paraphrasing, so each question stays closely matched to its source passage.
-        Return ONLY the questions, one per line, no numbers.
+        sample = random.sample(pool, k=min(3, len(pool)))
 
-        Context:
-        {context}
+        numbered_passages = "\n\n".join(
+            f"Passage {i}:\n{doc.page_content}" for i, doc in enumerate(sample, 1)
+        )
+        prompt = f"""Below are {len(sample)} passages from a company's internal documents, each labeled "Passage N".
 
-        Questions:"""
+For EACH passage, write exactly one short, specific question that passage directly and explicitly answers. Use the same wording/terminology the passage itself uses, don't invent details that aren't in it.
+
+Return ONLY the questions, one per line, in passage order, no numbering.
+
+{numbered_passages}
+
+Questions:"""
 
         chain = get_rag_chain()
         res = await asyncio.to_thread(chain.llm.invoke, prompt)
         content = res.content if hasattr(res, "content") else str(res)
 
-        candidates = [s.strip() for s in content.strip().split("\n") if s.strip()]
-
-        # Validate each candidate against the real retrieval pipeline before
-        # suggesting it - a question can sound plausible to the LLM but fail
-        # to find its own source once phrased differently from the chunk it
-        # was generated from. Only keep ones that actually retrieve well.
-        MIN_SCORE = 0.4
-        suggestions: List[str] = []
-        for candidate in candidates:
-            results = await asyncio.to_thread(search_documents, candidate, 1)
-            if results and results[0][1] >= MIN_SCORE:
-                suggestions.append(candidate)
-            if len(suggestions) == 3:
-                break
-
+        suggestions = [s.strip() for s in content.strip().split("\n") if s.strip()][:len(sample)]
         if len(suggestions) < 2:
-            suggestions = FALLBACK
+            suggestions = ["What is in these documents?", "Summarize the main points", "What are the key takeaways?"]
 
         return {"suggestions": suggestions}
     except Exception as e:
