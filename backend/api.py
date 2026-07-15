@@ -525,7 +525,9 @@ async def get_suggestions():
         # Pull a wider pool of chunks, then randomly pick 3 - so refreshing
         # this actually surfaces different questions instead of always the
         # same first few chunks the vector store happens to return.
-        pool = vs.similarity_search("", k=20)
+        # Uses a generic non-empty query: Pinecone's hosted embedding API
+        # rejects/mishandles an empty string, unlike a local model.
+        pool = vs.similarity_search("company policy overview", k=20)
         if not pool:
             return {"suggestions": ["No documents indexed yet."]}
 
