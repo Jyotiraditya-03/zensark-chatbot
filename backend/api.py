@@ -165,6 +165,31 @@ async def get_status():
     )
 
 
+@app.get("/debug/search", tags=["Health"])
+async def debug_search(q: str, k: int = 5):
+    """
+    Temporary diagnostic: shows exactly which chunks the retriever
+    would pull back for a question, with similarity scores - lets us
+    tell apart "relevant chunk exists but ranks low" vs "no such
+    content was ever indexed" without guessing.
+    """
+    from retriever import search_documents
+
+    results = search_documents(q, top_k=k)
+    return {
+        "query": q,
+        "results": [
+            {
+                "score": score,
+                "source_file": doc.metadata.get("source_file", "unknown"),
+                "chunk_id": doc.metadata.get("chunk_id"),
+                "content": doc.page_content,
+            }
+            for doc, score in results
+        ],
+    }
+
+
 # -- Upload Documents (NEW v2 endpoint) -----------------------
 
 @app.post("/upload-documents", response_model=UploadDocumentsResponse, tags=["Documents"])
