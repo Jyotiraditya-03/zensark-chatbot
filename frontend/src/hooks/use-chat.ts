@@ -24,7 +24,9 @@ export function useChatHistory(sessionId: string | null) {
     queryKey: ["chat-history", sessionId],
     queryFn: async (): Promise<HistoryResponse> => {
       if (!sessionId) throw new Error("No session ID");
-      const res = await fetch(`${API_BASE_URL}/history/${sessionId}`);
+      const res = await fetch(`${API_BASE_URL}/history/${sessionId}`, {
+        credentials: "include",
+      });
       if (!res.ok) throw new Error("Failed to fetch history");
       return res.json();
     },
@@ -49,6 +51,7 @@ export function useSendChat() {
       const res = await fetch(`${API_BASE_URL}/chat`, {
         method: "POST",
         headers: jsonHeaders,
+        credentials: "include",
         body: JSON.stringify({ question, session_id: sessionId }),
         signal, // ← abort support
       });
@@ -90,6 +93,7 @@ export function useClearHistory() {
     mutationFn: async (sessionId: string) => {
       const res = await fetch(`${API_BASE_URL}/clear/${sessionId}`, {
         method: "POST",
+        credentials: "include",
       });
       if (!res.ok) throw new Error("Failed to clear history");
       return res.json();
@@ -100,15 +104,18 @@ export function useClearHistory() {
   });
 }
 
-export function useSuggestions() {
+export function useSuggestions(enabled: boolean = true) {
   return useQuery({
     queryKey: ["suggestions"],
     queryFn: async (): Promise<{ suggestions: string[] }> => {
-      const res = await fetch(`${API_BASE_URL}/suggestions`);
+      const res = await fetch(`${API_BASE_URL}/suggestions`, {
+        credentials: "include",
+      });
       if (!res.ok) throw new Error("Failed to fetch suggestions");
       return res.json();
     },
     staleTime: 60000, // Cache for 1 minute
+    enabled,
   });
 }
 
@@ -130,6 +137,7 @@ export function useStreamChat() {
       const res = await fetch(`${API_BASE_URL}/chat/stream`, {
         method: "POST",
         headers: jsonHeaders,
+        credentials: "include",
         body: JSON.stringify({ question, session_id: sessionId }),
         signal,
       });

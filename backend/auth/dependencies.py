@@ -1,0 +1,62 @@
+# ============================================================
+# auth/dependencies.py - FastAPI auth dependencies
+#
+# get_current_user  -> 401 if no valid session (use on any employee-level
+#                       protected route)
+# require_admin     -> 401 if no session, 403 if session role != admin
+#                       (use on document/KB management routes)
+#
+# Role is re-derived from the signed session on every call (ADD §4/§11
+# — "re-checked every request", never trusted from a client-supplied
+# value elsewhere in the request).
+# ============================================================
+
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, Request, Response, status
+
+from .session import (
+    SESSION_COOKIE_NAME,
+    decode_session_token,
+    needs_renewal,
+    create_session_token,
+    set_session_cookie,
+)
+from .roles import ROLE_ADMIN
+
+
+@dataclass
+class CurrentUser:
+    zuid: str
+    email: str
+    name: str
+    role: str
+
+
+async def get_current_user(request: Request, response: Response) -> CurrentUser:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not signed in.")
+
+    claims = decode_session_token(token)
+    if claims is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or invalid — please sign in again.",
+        )
+
+    # Sliding renewal: an active employee shouldn't be logged out mid-task.
+    if needs_renewal(claims):
+        new_token = create_session_token(claims.zuid, claims.email, claims.name, claims.role)
+        set_session_cookie(response, new_token)
+
+    return CurrentUser(zuid=claims.zuid, email=claims.email, name=claims.name, role=claims.role)
+
+
+async def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if user.role != ROLE_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required.",
+        )
+    return user

@@ -10,7 +10,7 @@ export interface SessionInfo {
   timestamp: string;
 }
 
-export function useSession() {
+export function useSession(enabled: boolean = true) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [isInitializing, setIsInitializing] = useState(true);
@@ -37,6 +37,7 @@ export function useSession() {
     try {
       const res = await fetch(`${API_BASE_URL}/new-session`, {
         method: "POST",
+        credentials: "include",
       });
       if (!res.ok) throw new Error("Failed to create session");
       const data = await res.json();
@@ -59,6 +60,14 @@ export function useSession() {
   }, [sessions, saveSessions]);
 
   useEffect(() => {
+    // Don't create/restore a session until the caller says it's safe to —
+    // e.g. ChatPage passes isAuthenticated, since /new-session now requires
+    // a signed-in employee. Once enabled flips true, run initialization.
+    if (!enabled) {
+      setIsInitializing(true);
+      return;
+    }
+
     async function initSession() {
       const loadedSessions = loadSessions();
       setSessions(loadedSessions);
@@ -79,7 +88,7 @@ export function useSession() {
     }
 
     initSession();
-  }, [loadSessions]);
+  }, [loadSessions, enabled]);
 
   const switchSession = (id: string) => {
     setSessionId(id);

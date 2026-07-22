@@ -53,6 +53,39 @@ API_HOST   = os.getenv("API_HOST", "127.0.0.1")
 API_PORT   = int(os.getenv("API_PORT", "8000"))
 API_RELOAD = os.getenv("API_RELOAD", "true").lower() == "true"
 
+# ── Zoho OAuth Settings ──────────────────────────────────────────
+# Regional accounts domain — change to accounts.zoho.in / .eu / .com.cn / .jp
+# etc. to match the Zoho data center your org's account lives in.
+ZOHO_ACCOUNTS_BASE_URL = os.getenv("ZOHO_ACCOUNTS_BASE_URL", "https://accounts.zoho.com")
+ZOHO_CLIENT_ID         = os.getenv("ZOHO_CLIENT_ID", "")
+ZOHO_CLIENT_SECRET     = os.getenv("ZOHO_CLIENT_SECRET", "")
+ZOHO_REDIRECT_URI      = os.getenv("ZOHO_REDIRECT_URI", "http://localhost:8000/auth/callback")
+# AaaServer.profile.READ = Zoho's minimal scope for basic profile (ZUID,
+# email, name) via GET /oauth/user/info. Extend with People scopes in Phase 3.
+ZOHO_SCOPES = os.getenv("ZOHO_SCOPES", "AaaServer.profile.READ")
+
+# ── Backend Session Settings ──────────────────────────────────────
+# No insecure fallback on purpose: an empty/default signing key would let
+# anyone forge a session. Fail loudly at startup instead of silently
+# shipping a forgeable session cookie.
+SESSION_SECRET_KEY = os.getenv("SESSION_SECRET_KEY", "")
+# Fernet key protecting refresh tokens at rest in the (in-memory) Token Vault.
+TOKEN_ENCRYPTION_KEY = os.getenv("TOKEN_ENCRYPTION_KEY", "")
+SESSION_TTL_MINUTES = int(os.getenv("SESSION_TTL_MINUTES", "30"))
+# False only for local http:// dev; must be True (default) behind TLS.
+SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "true"
+# Where /auth/callback and /auth/logout send the browser back to.
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
+
+# ── Authorization: backend-owned admin allowlist ──────────────────
+# Comma-separated Zoho account emails granted the "admin" role.
+# Deliberately NOT derived from Zoho profile/department fields (see ADD §4).
+ADMIN_EMAILS = {
+    e.strip().lower()
+    for e in os.getenv("ADMIN_EMAILS", "").split(",")
+    if e.strip()
+}
+
 # ── Upload Settings ───────────────────────────────────────────
 MAX_UPLOAD_FILES   = int(os.getenv("MAX_UPLOAD_FILES", "5"))
 MAX_FILE_SIZE_MB   = int(os.getenv("MAX_FILE_SIZE_MB", "20"))

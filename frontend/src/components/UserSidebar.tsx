@@ -2,16 +2,14 @@ import { useState } from "react";
 import {
   Plus,
   MessageSquare,
-  Shield,
   Menu,
   X,
   Trash2,
   Clock,
-  Lock,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
-import { useRole } from "@/hooks/use-role";
+import { useAuth } from "@/hooks/use-auth";
 
 // ── Types ─────────────────────────────────────────────────────
 export interface ChatSession {
@@ -122,24 +120,9 @@ export function UserSidebar({
   onDeleteSession,
 }: UserSidebarProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const [showLogin, setShowLogin] = useState(false);
-  const [userId, setUserId] = useState("");
-  const [password, setPassword] = useState("");
-  const [loginError, setLoginError] = useState("");
-  const { login } = useRole();
+  const { user } = useAuth();
 
   const grouped = groupByDate(sessions);
-
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError("");
-    const result = login(userId, password);
-    if (result.success) {
-      window.location.reload();
-    } else {
-      setLoginError(result.error || "Login failed");
-    }
-  };
 
   /* ── Sidebar body ─────────────────────────────────────────── */
   const body = (
@@ -242,15 +225,11 @@ export function UserSidebar({
         )}
       </div>
 
-      {/* Footer — Admin login ── */}
+      {/* Footer — signed-in identity ── */}
       <div className="px-3 py-3 border-t border-white/5">
-        <button
-          onClick={() => setShowLogin(true)}
-          className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[12px] text-muted-foreground/40 hover:text-muted-foreground hover:bg-white/5 transition-all duration-200"
-        >
-          <Shield className="w-3.5 h-3.5 flex-shrink-0" />
-          Admin Control
-        </button>
+        <p className="px-3 text-[11px] text-muted-foreground/50 truncate">
+          Signed in as <span className="text-muted-foreground/80">{user?.email}</span>
+        </p>
       </div>
     </div>
   );
@@ -314,89 +293,6 @@ export function UserSidebar({
               {body}
             </motion.aside>
           </>
-        )}
-      </AnimatePresence>
-
-      {/* Admin Login Modal */}
-      <AnimatePresence>
-        {showLogin && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowLogin(false)}
-              className="absolute inset-0 bg-black/80 backdrop-blur-md"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className="relative w-full max-w-sm bg-[#161b22] border border-white/10 rounded-2xl p-6 shadow-2xl"
-            >
-              <div className="flex flex-col items-center text-center mb-6">
-                <div className="w-12 h-12 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center mb-4">
-                  <Lock className="w-5 h-5 text-primary" />
-                </div>
-                <h3 className="text-lg font-bold">Admin Login</h3>
-                <p className="text-sm text-muted-foreground mt-1">
-                  Access advanced system controls
-                </p>
-              </div>
-
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground/60 mb-1.5 block ml-1">
-                    User ID
-                  </label>
-                  <input
-                    type="text"
-                    value={userId}
-                    onChange={(e) => setUserId(e.target.value)}
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary/50 transition-all"
-                    placeholder="Enter admin ID"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground/60 mb-1.5 block ml-1">
-                    Password
-                  </label>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary/50 transition-all"
-                    placeholder="••••••••"
-                    required
-                  />
-                </div>
-
-                {loginError && (
-                  <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-3 text-[12px] text-destructive font-medium flex items-center gap-2">
-                    <X className="w-3.5 h-3.5" />
-                    {loginError}
-                  </div>
-                )}
-
-                <div className="flex gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowLogin(false)}
-                    className="flex-1 px-4 py-2.5 rounded-xl text-sm font-medium hover:bg-white/5 transition-all"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl text-sm font-bold hover:opacity-90 transition-all"
-                  >
-                    Login
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </div>
         )}
       </AnimatePresence>
     </>

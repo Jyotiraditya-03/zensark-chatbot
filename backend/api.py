@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, BackgroundTasks
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, BackgroundTasks, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -43,6 +43,7 @@ from config import (
     DOCUMENTS_DIR, LLM_MODEL, EMBEDDING_MODEL,
     MAX_UPLOAD_FILES, MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS,
     USE_GROQ_API, GROQ_API_KEY, GROQ_MODEL,
+    FRONTEND_URL,
 )
 from rag_chain import get_rag_chain, ConversationMemory, RAGResponse
 from retriever import get_vectorstore_stats, reload_vectorstore
@@ -52,17 +53,27 @@ from document_processor import (
     is_allowed_extension,
     MAX_UPLOAD_FILES as DP_MAX_FILES,
 )
+from auth.router import router as auth_router
+from auth.dependencies import CurrentUser, get_current_user, require_admin
 
 console = Console()
 
 # -- In-memory session storage ---------------------------------
+# Keyed by "{zuid}:{client_session_id}", not the raw client-supplied id —
+# see ADD §6/§11: conversation memory is scoped to the authenticated
+# employee so one session id can never read another employee's history.
 sessions: Dict[str, ConversationMemory] = {}
 
 
-def get_or_create_session(session_id: str) -> ConversationMemory:
-    if session_id not in sessions:
-        sessions[session_id] = ConversationMemory()
-    return sessions[session_id]
+def _scoped_key(user: CurrentUser, session_id: str) -> str:
+    return f"{user.zuid}:{session_id}"
+
+
+def get_or_create_session(user: CurrentUser, session_id: str) -> ConversationMemory:
+    key = _scoped_key(user, session_id)
+    if key not in sessions:
+        sessions[key] = ConversationMemory()
+    return sessions[key]
 
 
 # -- Startup / Shutdown ----------------------------------------
@@ -84,17 +95,24 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Cookie-based auth requires allow_credentials=True, which in turn requires
+# explicit origins (a "*" wildcard origin is rejected by browsers once
+# credentials are involved) — so deployed *.hf.space / *.onrender.com
+# origins go through allow_origin_regex instead of a literal wildcard.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:5173",                          # local dev
-        "https://*.hf.space",                             # Hugging Face Spaces
+        "http://localhost:5173",   # local dev (Vite)
+        FRONTEND_URL,
     ],
-    allow_credentials=False,    # must be False when using wildcard
+    allow_origin_regex=r"https://.*\.(hf\.space|onrender\.com)",
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
 )
+
+app.include_router(auth_router)
 
 
 # -- Pydantic Models -------------------------------------------
@@ -171,6 +189,7 @@ async def get_status():
 async def upload_documents(
     files: List[UploadFile] = File(...),
     append: bool = Form(default=True),
+    admin: CurrentUser = Depends(require_admin),
 ):
     """
     Upload and ingest multiple documents in one request.
@@ -309,11 +328,11 @@ async def upload_documents(
 # -- Chat (non-streaming) --------------------------------------
 
 @app.post("/chat", response_model=ChatResponse, tags=["Chat"])
-async def chat(request: ChatRequest):
+async def chat(request: ChatRequest, user: CurrentUser = Depends(get_current_user)):
     if not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty")
 
-    memory = get_or_create_session(request.session_id)
+    memory = get_or_create_session(user, request.session_id)
     chain  = get_rag_chain()
     response: RAGResponse = chain.chat(question=request.question, memory=memory)
     sources = [SourceInfo(**s) for s in response.sources]
@@ -330,7 +349,7 @@ async def chat(request: ChatRequest):
 # -- Chat (SSE streaming) --------------------------------------
 
 @app.post("/chat/stream", tags=["Chat"])
-async def chat_stream(request: ChatRequest):
+async def chat_stream(request: ChatRequest, user: CurrentUser = Depends(get_current_user)):
     """
     Streaming version - returns tokens as Server-Sent Events.
     Frontend reads them word-by-word for real-time UX.
@@ -338,7 +357,7 @@ async def chat_stream(request: ChatRequest):
     if not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty")
 
-    memory = get_or_create_session(request.session_id)
+    memory = get_or_create_session(user, request.session_id)
     chain  = get_rag_chain()
 
     async def generate():
@@ -414,10 +433,11 @@ async def chat_stream(request: ChatRequest):
 # -- History / Session -----------------------------------------
 
 @app.get("/history/{session_id}", tags=["Chat"])
-async def get_history(session_id: str):
-    if session_id not in sessions:
+async def get_history(session_id: str, user: CurrentUser = Depends(get_current_user)):
+    key = _scoped_key(user, session_id)
+    if key not in sessions:
         return {"session_id": session_id, "history": [], "message_count": 0}
-    memory = sessions[session_id]
+    memory = sessions[key]
     return {
         "session_id": session_id,
         "history": memory.to_dict_list(),
@@ -426,16 +446,17 @@ async def get_history(session_id: str):
 
 
 @app.post("/clear/{session_id}", tags=["Chat"])
-async def clear_session(session_id: str):
-    if session_id in sessions:
-        sessions[session_id].clear()
+async def clear_session(session_id: str, user: CurrentUser = Depends(get_current_user)):
+    key = _scoped_key(user, session_id)
+    if key in sessions:
+        sessions[key].clear()
     return {"message": f"Session {session_id} cleared", "session_id": session_id}
 
 
 @app.post("/new-session", tags=["Chat"])
-async def create_session():
+async def create_session(user: CurrentUser = Depends(get_current_user)):
     session_id = str(uuid.uuid4())
-    sessions[session_id] = ConversationMemory()
+    sessions[_scoped_key(user, session_id)] = ConversationMemory()
     return {"session_id": session_id}
 
 
@@ -446,6 +467,7 @@ async def ingest_documents(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
     reset: bool = Form(default=False),
+    admin: CurrentUser = Depends(require_admin),
 ):
     """
     Legacy file-save-then-ingest endpoint.
@@ -493,7 +515,7 @@ async def ingest_documents(
 
 
 @app.get("/documents", tags=["Documents"])
-async def list_documents():
+async def list_documents(admin: CurrentUser = Depends(require_admin)):
     """List all files currently in the documents folder."""
     files = []
     if DOCUMENTS_DIR.exists():
@@ -508,7 +530,7 @@ async def list_documents():
 
 
 @app.get("/suggestions", tags=["Chat"])
-async def get_suggestions():
+async def get_suggestions(user: CurrentUser = Depends(get_current_user)):
     """Generate dynamic suggestions grounded in a random sample of indexed chunks."""
     import random
     from retriever import get_vectorstore
@@ -563,7 +585,7 @@ Questions:"""
 # -- Reset vector store ----------------------------------------
 
 @app.delete("/documents", tags=["Documents"])
-async def reset_documents():
+async def reset_documents(admin: CurrentUser = Depends(require_admin)):
     from retriever import clear_vectorstore
 
     try:

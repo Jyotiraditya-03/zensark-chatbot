@@ -66,7 +66,7 @@ export function useSystemStatus() {
   return useQuery({
     queryKey: ["system-status"],
     queryFn: async (): Promise<StatusResponse> => {
-      const res = await fetch(`${API_BASE_URL}/status`);
+      const res = await fetch(`${API_BASE_URL}/status`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch system status");
       return res.json();
     },
@@ -81,7 +81,7 @@ export function useDocuments() {
       files: { name: string; size: number; suffix: string }[];
       count: number;
     }> => {
-      const res = await fetch(`${API_BASE_URL}/documents`);
+      const res = await fetch(`${API_BASE_URL}/documents`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch documents");
       return res.json();
     },
@@ -117,6 +117,7 @@ export function useUploadDocuments() {
 
       const res = await fetch(`${API_BASE_URL}/upload-documents`, {
         method: "POST",
+        credentials: "include",
         body: formData,
       });
 
@@ -153,6 +154,7 @@ export function useIngestDocuments() {
 
       const res = await fetch(`${API_BASE_URL}/ingest`, {
         method: "POST",
+        credentials: "include",
         body: formData,
       });
 
@@ -177,6 +179,7 @@ export function useResetDocuments() {
     mutationFn: async () => {
       const res = await fetch(`${API_BASE_URL}/documents`, {
         method: "DELETE",
+        credentials: "include",
       });
       if (!res.ok) throw new Error("Failed to reset knowledge base");
       return res.json();

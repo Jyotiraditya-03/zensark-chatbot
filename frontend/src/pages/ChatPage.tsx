@@ -18,8 +18,9 @@ import {
 } from "@/hooks/use-chat";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatMessage } from "@/components/ChatMessage";
-import { useRole } from "@/hooks/use-role";
+import { useAuth } from "@/hooks/use-auth";
 import { UserSidebar } from "@/components/UserSidebar";
+import { LogIn, LogOut } from "lucide-react";
 
 /* ── Floating particle field ─────────────────────────────────────────── */
 interface Particle {
@@ -150,8 +151,87 @@ function SuggestionChip({
   );
 }
 
+/* ── Sign-in gate ─────────────────────────────────────────────────────── */
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  access_denied: "Sign-in was cancelled. Try again when you're ready.",
+  state_mismatch: "That sign-in link expired. Please try again.",
+  missing_code: "Sign-in didn't complete. Please try again.",
+  zoho_error: "Zoho couldn't complete sign-in right now. Please try again shortly.",
+};
+
+function SignInGate({ onSignIn }: { onSignIn: () => void }) {
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("auth_error");
+    if (code) {
+      setErrorMsg(AUTH_ERROR_MESSAGES[code] ?? "Sign-in failed. Please try again.");
+      params.delete("auth_error");
+      const rest = params.toString();
+      window.history.replaceState({}, "", window.location.pathname + (rest ? `?${rest}` : ""));
+    }
+  }, []);
+
+  return (
+    <div className="flex h-screen w-full items-center justify-center bg-background px-4">
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4 }}
+        className="w-full max-w-sm rounded-2xl p-8 text-center"
+        style={{
+          background: "rgba(255,255,255,0.04)",
+          border: "1px solid rgba(255,255,255,0.09)",
+        }}
+      >
+        <img
+          src="/images/zensark-logo.png"
+          alt="Zensark"
+          className="w-[160px] object-contain mx-auto mb-6"
+        />
+        <h1 className="text-lg font-display font-bold text-foreground mb-2">
+          Sign in to continue
+        </h1>
+        <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
+          The Zensark AI Assistant is for Zensark employees. Sign in with your
+          Zoho account to start chatting.
+        </p>
+
+        {errorMsg && (
+          <div className="mb-4 flex items-center gap-2 px-3 py-2 rounded-lg text-left"
+            style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}>
+            <AlertCircle className="w-3.5 h-3.5 text-destructive flex-shrink-0" />
+            <p className="text-[12px] text-destructive">{errorMsg}</p>
+          </div>
+        )}
+
+        <button
+          onClick={onSignIn}
+          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold text-white transition-all duration-200 hover:opacity-90"
+          style={{
+            background: "linear-gradient(135deg, #4b8ef0, #9b79e0)",
+            boxShadow: "0 4px 15px rgba(75,142,240,0.3)",
+          }}
+        >
+          <LogIn className="w-3.5 h-3.5" />
+          Sign in with Zoho
+        </button>
+      </motion.div>
+    </div>
+  );
+}
+
 /* ── Main page ───────────────────────────────────────────────────────── */
 export default function ChatPage() {
+  const {
+    user,
+    isAuthenticated,
+    isAdmin,
+    isLoading: isAuthLoading,
+    login,
+    logout,
+  } = useAuth();
   const {
     sessionId,
     sessions,
@@ -160,8 +240,7 @@ export default function ChatPage() {
     switchSession,
     deleteSession,
     updateSessionTitle,
-  } = useSession();
-  const { isAdmin, logout } = useRole();
+  } = useSession(isAuthenticated);
   const [input, setInput] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -173,7 +252,7 @@ export default function ChatPage() {
     refetch,
   } = useChatHistory(sessionId);
 
-  const { data: suggestionsData } = useSuggestions();
+  const { data: suggestionsData } = useSuggestions(isAuthenticated);
   const suggestions = suggestionsData?.suggestions?.length
     ? suggestionsData.suggestions
     : [
@@ -280,6 +359,18 @@ export default function ChatPage() {
   };
 
   /* ── Render ────────────────────────────────────────────────────────── */
+  if (isAuthLoading) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-background">
+        <Loader2 className="w-7 h-7 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <SignInGate onSignIn={login} />;
+  }
+
   return (
     <div className="flex h-screen w-full bg-background overflow-hidden">
       {isAdmin ? (
@@ -377,22 +468,19 @@ export default function ChatPage() {
             </div>
           </div>
 
-          {isAdmin && (
-            <button
-              onClick={() => {
-                logout();
-                window.location.reload();
-              }}
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium text-muted-foreground/60 hover:text-destructive transition-all"
-              style={{
-                background: "rgba(255,255,255,0.04)",
-                border: "1px solid rgba(255,255,255,0.07)",
-              }}
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              Admin · Logout
-            </button>
-          )}
+          <button
+            onClick={() => logout()}
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium text-muted-foreground/60 hover:text-destructive transition-all"
+            style={{
+              background: "rgba(255,255,255,0.04)",
+              border: "1px solid rgba(255,255,255,0.07)",
+            }}
+            title={user?.email}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            {isAdmin ? "Admin" : user?.name ?? "Employee"}
+            <LogOut className="w-3 h-3 ml-0.5" />
+          </button>
         </header>
 
         {/* ── Messages area ───────────────────────────────────────────── */}
