@@ -54,7 +54,8 @@ ENV HF_HOME=/home/appuser/.cache/huggingface \
 
 USER appuser
 
-# Hugging Face Spaces expects the app on port 7860 by default.
+# Hugging Face Spaces expects the app on port 7860 by default; Render (and
+# similar platforms) inject their own PORT env var at runtime instead.
 EXPOSE 7860
 
-CMD ["uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD uvicorn backend.api:app --host 0.0.0.0 --port ${PORT:-7860}
