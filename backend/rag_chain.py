@@ -42,6 +42,32 @@ from retriever import get_retriever, format_retrieved_docs
 console = Console()
 
 
+# -- General-chat detection (module-level; shared with router/) -----
+# Lives here rather than as a class method so router/intent_classifier.py's
+# rule layer can reuse the exact same pattern list as a single source of
+# truth, instead of maintaining a second, possibly-diverging copy.
+GENERAL_PATTERNS = {
+    "greetings": ["hi", "hello", "hey", "howdy", "good morning", "good afternoon", "good evening"],
+    "wellbeing": ["how are you", "how r you", "what's up", "whats up"],
+    "identity":  ["who are you", "what are you", "tell me about yourself", "introduce yourself",
+                  "your name", "what is your name", "what can you do"],
+    "thanks":    ["thank you", "thanks", "thank u", "thx"],
+    "farewell":  ["bye", "goodbye", "see you", "take care"],
+    "affirmation":["ok", "okay", "sure", "got it", "alright", "noted",
+            "i see", "understood", "makes sense"],
+}
+
+
+def is_general_query(question: str) -> bool:
+    """True if the question is small talk, not a document/employee-data question."""
+    q = question.lower().strip().rstrip("!?.,")
+    for patterns in GENERAL_PATTERNS.values():
+        for pattern in patterns:
+            if q == pattern or q.startswith(pattern):
+                return True
+    return False
+
+
 # -- Data Classes ----------------------------------------------
 @dataclass
 class ChatMessage:
@@ -229,79 +255,51 @@ class RAGChain:
                 sources.append(source_info)
         return sources
 
-    # -- Query routing -----------------------------------------
-    GENERAL_PATTERNS = {
-        "greetings": ["hi", "hello", "hey", "howdy", "good morning", "good afternoon", "good evening"],
-        "wellbeing": ["how are you", "how r you", "what's up", "whats up"],
-        "identity":  ["who are you", "what are you", "tell me about yourself", "introduce yourself",
-                      "your name", "what is your name", "what can you do"],
-        "thanks":    ["thank you", "thanks", "thank u", "thx"],
-        "farewell":  ["bye", "goodbye", "see you", "take care"],
-        "affirmation":["ok", "okay", "sure", "got it", "alright", "noted",
-                "i see", "understood", "makes sense"],
-    }
+    # -- Answer generation (called directly by router/dispatcher.py) ----
+    def answer_general(self, question: str, memory: ConversationMemory) -> RAGResponse:
+        """Small talk / identity questions - no retrieval, lighter prompt."""
+        if not self._initialized:
+            self.initialize()
 
-    def _is_general_query(self, question: str) -> bool:
-        """Returns True if the question is general chat, not document-related."""
-        q = question.lower().strip().rstrip("!?.,")
-        for patterns in self.GENERAL_PATTERNS.values():
-            for pattern in patterns:
-                if q == pattern or q.startswith(pattern):
-                    return True
-        return False
-
-    def _answer_general(self, question: str, memory: ConversationMemory) -> RAGResponse:
         from config import GENERAL_SYSTEM_PROMPT
         chat_history = memory.get_history_string()
-        
+
         safe_history  = chat_history.replace("{", "{{").replace("}", "}}")
         safe_question = question.replace("{", "{{").replace("}", "}}")
-        
+
         prompt = GENERAL_SYSTEM_PROMPT.format(
             chat_history=safe_history,
             question=safe_question,
         )
-        
+
         try:
             response = self.llm.invoke(prompt)
             answer = response.content if hasattr(response, "content") else str(response)
-            return RAGResponse(answer=answer)
+            result = RAGResponse(answer=answer)
         except Exception as e:
-            return RAGResponse(answer="", error=str(e))
+            result = RAGResponse(answer="", error=str(e))
 
-    def chat(self, question: str, memory: ConversationMemory) -> RAGResponse:
-        """Main entry point - routes to general or RAG pipeline."""
+        memory.add_human_message(question)
+        memory.add_ai_message(result.answer)
+        return result
+
+    def answer_from_documents(self, question: str, memory: ConversationMemory) -> RAGResponse:
+        """Retrieval + grounded generation against the indexed company documents."""
         if not self._initialized:
             self.initialize()
 
         try:
-            # 1. Routing
-            if self._is_general_query(question):
-                console.print("[cyan]-> General query - skipping retrieval[/cyan]")
-                response = self._answer_general(question, memory)
-                memory.add_human_message(question)
-                memory.add_ai_message(response.answer)
-                return response
-            
-            console.print("[cyan]-> Document query - running RAG[/cyan]")
-            
-            # 2. Retrieval
             docs, context = self._retrieve_context(question)
-            
-            # 3. Prompting
             chat_history = memory.get_history_string()
             prompt = self._build_prompt(question, context, chat_history)
-            
-            # 4. LLM Generation
+
             res = self.llm.invoke(prompt)
             answer = res.content if hasattr(res, "content") else str(res)
-            
-            # 5. Memory
+
             memory.add_human_message(question)
             memory.add_ai_message(answer)
-            # Store metadata in memory too (removed sources)
             memory.messages[-1].retrieved_chunks = len(docs)
-            
+
             return RAGResponse(
                 answer=answer,
                 sources=[],
@@ -311,18 +309,38 @@ class RAGChain:
         except Exception as e:
             raw_error = str(e)
             console.print(f"[red][ERR] RAG error: {raw_error}[/red]")
-            
+
             # User-friendly error messages
             if "429" in raw_error or "quota" in raw_error.lower():
-                user_msg = "[!] Gemini rate limit hit. Please wait 60 seconds and try again."
+                user_msg = "[!] Groq rate limit hit. Please wait 60 seconds and try again."
             elif "invalid" in raw_error.lower() and "key" in raw_error.lower():
-                user_msg = "[!] Gemini API key is invalid. Check your .env"
+                user_msg = "[!] Groq API key is invalid. Check your .env"
             elif "blocked" in raw_error.lower():
                 user_msg = "[!] This message was blocked by safety filters. Please rephrase."
             else:
                 user_msg = f"[!] Error: {raw_error}"
-                
+
             return RAGResponse(answer=user_msg, error=raw_error)
+
+    def chat(self, question: str, memory: ConversationMemory) -> RAGResponse:
+        """
+        Legacy 2-way router (general vs RAG) - kept only for the standalone
+        CLI tool at the bottom of this file (`python rag_chain.py`).
+        api.py does NOT call this; its real routing lives in
+        router/intent_classifier.py + router/routing_engine.py, which also
+        distinguish employee-personal-data questions (routed to MCP).
+        """
+        if not self._initialized:
+            self.initialize()
+
+        console.print(
+            "[cyan]-> General query - skipping retrieval[/cyan]"
+            if is_general_query(question) else
+            "[cyan]-> Document query - running RAG[/cyan]"
+        )
+        if is_general_query(question):
+            return self.answer_general(question, memory)
+        return self.answer_from_documents(question, memory)
 
 
 # -- Global RAG Chain Instance -----------------------------

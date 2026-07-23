@@ -94,6 +94,12 @@ ADMIN_EMAILS = {
     if e.strip()
 }
 
+# ── Intelligent Routing (Phase 4) ──────────────────────────────
+# Safety valve: if something regresses in production, set to false to fall
+# back to Phase 3 behavior (always RAG, except small talk) without a
+# redeploy - see router/chat_orchestrator.py.
+ENABLE_INTELLIGENT_ROUTING = os.getenv("ENABLE_INTELLIGENT_ROUTING", "true").lower() == "true"
+
 # ── Upload Settings ───────────────────────────────────────────
 MAX_UPLOAD_FILES   = int(os.getenv("MAX_UPLOAD_FILES", "5"))
 MAX_FILE_SIZE_MB   = int(os.getenv("MAX_FILE_SIZE_MB", "20"))

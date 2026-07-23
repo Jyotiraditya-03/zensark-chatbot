@@ -45,7 +45,7 @@ from config import (
     USE_GROQ_API, GROQ_API_KEY, GROQ_MODEL,
     FRONTEND_URL,
 )
-from rag_chain import get_rag_chain, ConversationMemory, RAGResponse
+from rag_chain import get_rag_chain, ConversationMemory
 from retriever import get_vectorstore_stats, reload_vectorstore
 from ingest import run_ingestion
 from document_processor import (
@@ -56,6 +56,7 @@ from document_processor import (
 from auth.router import router as auth_router
 from auth.dependencies import CurrentUser, get_current_user, require_admin
 from mcp_server.router import router as mcp_router
+from router.chat_orchestrator import handle_chat_request
 
 console = Console()
 
@@ -335,16 +336,14 @@ async def chat(request: ChatRequest, user: CurrentUser = Depends(get_current_use
         raise HTTPException(status_code=400, detail="Question cannot be empty")
 
     memory = get_or_create_session(user, request.session_id)
-    chain  = get_rag_chain()
-    response: RAGResponse = chain.chat(question=request.question, memory=memory)
-    sources = [SourceInfo(**s) for s in response.sources]
+    result = await handle_chat_request(user, request.question, memory)
+    sources = [SourceInfo(**s) for s in result.sources]
 
     return ChatResponse(
-        answer=response.answer,
+        answer=result.answer,
         sources=sources,
         session_id=request.session_id,
-        retrieved_chunks=response.retrieved_chunks,
-        error=response.error,
+        retrieved_chunks=result.retrieved_chunks,
     )
 
 
@@ -360,39 +359,20 @@ async def chat_stream(request: ChatRequest, user: CurrentUser = Depends(get_curr
         raise HTTPException(status_code=400, detail="Question cannot be empty")
 
     memory = get_or_create_session(user, request.session_id)
-    chain  = get_rag_chain()
 
     async def generate():
         try:
             import asyncio
 
-            memory.add_human_message(request.question)
-
-            # -- Route: general query vs RAG -----------------------
-            if chain._is_general_query(request.question):
-                console.print("[cyan]-> General query - skipping retrieval[/cyan]")
-                from config import GENERAL_SYSTEM_PROMPT
-                chat_history  = memory.get_history_string()
-                safe_history  = chat_history.replace("{", "{{").replace("}", "}}")
-                safe_question = request.question.replace("{", "{{").replace("}", "}}")
-                full_prompt   = GENERAL_SYSTEM_PROMPT.format(
-                    chat_history=safe_history,
-                    question=safe_question,
-                )
-                docs    = []
-            else:
-                console.print("[cyan]-> Document query - running RAG[/cyan]")
-                docs, context = chain._retrieve_context(request.question)
-                chat_history  = memory.get_history_string()
-                full_prompt   = chain._build_prompt(request.question, context, chat_history)
-
-            # -- Call LLM ------------------------------------------
+            # -- Classify, route, and dispatch (RAG / MCP / general) ----
+            # Not real token-level streaming even before this change - the
+            # answer was already generated in full, then revealed word by
+            # word for the typing effect. Routing doesn't change that; it
+            # just decides which engine produced the full answer.
             try:
-                response    = await asyncio.to_thread(chain.llm.invoke, full_prompt)
-                full_answer = response.content if hasattr(response, "content") else str(response)
+                result = await handle_chat_request(user, request.question, memory)
             except Exception as e:
                 err = str(e)
-                # Clean error message of any non-ASCII characters before printing
                 clean_err = "".join(c if ord(c) < 128 else " " for c in err)
                 console.print(f"[red]LLM error in stream: {clean_err}[/red]")
                 if "429" in clean_err or "quota" in clean_err.lower() or "rate" in clean_err.lower():
@@ -403,6 +383,8 @@ async def chat_stream(request: ChatRequest, user: CurrentUser = Depends(get_curr
                     yield f"data: {json.dumps({'error': clean_err})}\n\n"
                 return
 
+            full_answer = result.answer
+
             # -- Stream word by word -------------------------------
             words = full_answer.split(" ")
             for i, word in enumerate(words):
@@ -410,8 +392,7 @@ async def chat_stream(request: ChatRequest, user: CurrentUser = Depends(get_curr
                 yield f"data: {json.dumps({'token': token})}\n\n"
                 await asyncio.sleep(0.01)
 
-            memory.add_ai_message(full_answer)
-            yield f"data: {json.dumps({'done': True, 'retrieved_chunks': len(docs)})}\n\n"
+            yield f"data: {json.dumps({'done': True, 'retrieved_chunks': result.retrieved_chunks})}\n\n"
 
         except Exception as e:
             err_msg = str(e)
