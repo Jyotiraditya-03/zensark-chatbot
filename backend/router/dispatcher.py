@@ -10,7 +10,7 @@
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 sys.path.append(str(Path(__file__).parent.parent))
 from auth.dependencies import CurrentUser
@@ -24,6 +24,11 @@ class DispatchResult:
     answer: str
     sources: List[Dict[str, Any]] = field(default_factory=list)
     retrieved_chunks: int = 0
+    # None on success; a short machine-readable tag on failure (e.g.
+    # "identity", "zoho_people", "rag_error") - observability.py logs this,
+    # it is never shown to the user (response_formatter already turned the
+    # underlying error into a friendly answer by this point).
+    error_type: Optional[str] = None
 
 
 def record_turn(memory, question: str, answer: str) -> None:
@@ -35,7 +40,10 @@ async def dispatch(target: RouteTarget, user: CurrentUser, question: str, memory
     if target.destination == DestinationType.GENERAL:
         from rag_chain import get_rag_chain
         response = get_rag_chain().answer_general(question, memory)
-        return DispatchResult(answer=response.answer)
+        return DispatchResult(
+            answer=response.answer,
+            error_type="general_error" if response.error else None,
+        )
 
     if target.destination == DestinationType.RAG:
         from rag_chain import get_rag_chain
@@ -44,6 +52,7 @@ async def dispatch(target: RouteTarget, user: CurrentUser, question: str, memory
             answer=response.answer,
             sources=response.sources,
             retrieved_chunks=response.retrieved_chunks,
+            error_type="rag_error" if response.error else None,
         )
 
     if target.destination == DestinationType.MCP_TOOL:
@@ -51,13 +60,16 @@ async def dispatch(target: RouteTarget, user: CurrentUser, question: str, memory
         outcome = await call_tool(target.tool_name, user)
         if outcome.get("status") == "ok":
             answer = fmt.format_mcp_result(target.tool_name, outcome.get("result", {}))
+            error_type = None
         else:
-            answer = fmt.format_mcp_error(outcome.get("error_type", ""), outcome.get("error", ""))
+            error_type = outcome.get("error_type") or "mcp_error"
+            answer = fmt.format_mcp_error(error_type, outcome.get("error", ""))
         record_turn(memory, question, answer)
-        return DispatchResult(answer=answer)
+        return DispatchResult(answer=answer, error_type=error_type)
 
     # DestinationType.UNAVAILABLE - a registered-but-unbuilt intent
     # (e.g. attendance) or an unrecognized one falling through the registry.
+    # Not an error - a graceful, expected "not built yet" response.
     answer = fmt.format_unavailable()
-    _record(memory, question, answer)
+    record_turn(memory, question, answer)
     return DispatchResult(answer=answer)

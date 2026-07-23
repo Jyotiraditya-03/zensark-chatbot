@@ -8,6 +8,7 @@
 # ============================================================
 
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
@@ -20,7 +21,12 @@ from . import intent_classifier
 from . import response_formatter as fmt
 from .dispatcher import dispatch, record_turn
 from .intents import IntentCategory
+from .observability import log_routing_decision
 from .routing_engine import resolve
+
+
+def _ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000, 1)
 
 
 @dataclass
@@ -49,20 +55,45 @@ async def handle_chat_request(user: CurrentUser, question: str, memory) -> ChatO
     if not ENABLE_INTELLIGENT_ROUTING:
         return await _legacy_handle(question, memory)
 
+    classify_start = time.perf_counter()
     classification = await intent_classifier.classify(question)
+    classify_ms = _ms(classify_start)
 
     if classification.is_compound:
         answer = fmt.format_compound()
         record_turn(memory, question, answer)
+        log_routing_decision(
+            zuid=user.zuid, intent=classification.intent.value, destination="compound",
+            method=classification.source, classify_ms=classify_ms, status="compound",
+        )
         return ChatOrchestratorResult(answer=answer)
 
     if classification.intent == IntentCategory.UNKNOWN:
         answer = fmt.format_unknown()
         record_turn(memory, question, answer)
+        log_routing_decision(
+            zuid=user.zuid, intent=classification.intent.value, destination="unknown",
+            method=classification.source, classify_ms=classify_ms, status="unknown",
+        )
         return ChatOrchestratorResult(answer=answer)
 
     target = resolve(classification.intent)
+
+    dispatch_start = time.perf_counter()
     result = await dispatch(target, user, question, memory)
+    dispatch_ms = _ms(dispatch_start)
+
+    log_routing_decision(
+        zuid=user.zuid,
+        intent=classification.intent.value,
+        destination=target.destination.value,
+        method=classification.source,
+        classify_ms=classify_ms,
+        dispatch_ms=dispatch_ms,
+        status="error" if result.error_type else "ok",
+        error_type=result.error_type,
+    )
+
     return ChatOrchestratorResult(
         answer=result.answer,
         sources=result.sources,

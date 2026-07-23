@@ -87,6 +87,8 @@ async def lifespan(app: FastAPI):
     console.print("[green][OK] API ready![/green]")
     yield
     console.print("[yellow]Shutting down...[/yellow]")
+    from mcp_server.zoho_people_client import aclose_http_client
+    await aclose_http_client()
 
 
 # -- FastAPI App -----------------------------------------------

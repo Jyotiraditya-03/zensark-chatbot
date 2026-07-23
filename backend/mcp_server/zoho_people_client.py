@@ -44,6 +44,28 @@ def _headers(access_token: str) -> dict:
     return {"Authorization": f"Zoho-oauthtoken {access_token}"}
 
 
+# -- Shared connection pool -----------------------------------------
+# One client reused across every call in this module instead of opening a
+# fresh TCP+TLS connection per request - all calls go to the same host
+# (ZOHO_PEOPLE_BASE_URL), so this is a straightforward latency win. Closed
+# from api.py's lifespan shutdown handler.
+_http_client: Optional[httpx.AsyncClient] = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _http_client
+    if _http_client is None:
+        _http_client = httpx.AsyncClient(timeout=10.0)
+    return _http_client
+
+
+async def aclose_http_client() -> None:
+    global _http_client
+    if _http_client is not None:
+        await _http_client.aclose()
+        _http_client = None
+
+
 _MONTH_ABBR = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -85,12 +107,11 @@ async def get_leave_balance(access_token: str, own_email: str) -> Dict[str, Any]
         "unit": "Day",
         "employee": _json.dumps([own_erecno]),
     }
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{ZOHO_PEOPLE_BASE_URL}/people/api/v2/leavetracker/reports/bookedAndBalance",
-            headers=_headers(access_token),
-            params=params,
-        )
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/v2/leavetracker/reports/bookedAndBalance",
+        headers=_headers(access_token),
+        params=params,
+    )
     console.print(f"[cyan][mcp debug] GET {resp.request.url}[/cyan]")
     console.print(f"[cyan][mcp debug] status={resp.status_code} body={resp.text[:500]}[/cyan]")
     if resp.status_code != 200:
@@ -131,11 +152,10 @@ async def list_forms(access_token: str) -> Dict[str, Any]:
     get_reporting_manager can be built against real field names instead
     of guessed ones.
     """
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms",
-            headers=_headers(access_token),
-        )
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms",
+        headers=_headers(access_token),
+    )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"List forms failed: HTTP {resp.status_code} {resp.text}")
     return resp.json()
@@ -143,11 +163,10 @@ async def list_forms(access_token: str) -> Dict[str, Any]:
 
 async def list_form_fields(access_token: str, form_link_name: str) -> Dict[str, Any]:
     """Diagnostic only — field metadata for a form, no employee PII involved."""
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/{form_link_name}/components",
-            headers=_headers(access_token),
-        )
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/{form_link_name}/components",
+        headers=_headers(access_token),
+    )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"List fields failed: HTTP {resp.status_code} {resp.text}")
     return resp.json()
@@ -172,12 +191,11 @@ async def search_own_form_record(
         "searchOperator": "Is",
         "searchText": own_email,
     })
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/{form_link_name}/getRecords",
-            headers=_headers(access_token),
-            params={"searchParams": search_params},
-        )
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/{form_link_name}/getRecords",
+        headers=_headers(access_token),
+        params={"searchParams": search_params},
+    )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"Record search failed: HTTP {resp.status_code} {resp.text}")
     return resp.json()
