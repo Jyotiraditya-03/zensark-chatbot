@@ -60,9 +60,17 @@ ZOHO_ACCOUNTS_BASE_URL = os.getenv("ZOHO_ACCOUNTS_BASE_URL", "https://accounts.z
 ZOHO_CLIENT_ID         = os.getenv("ZOHO_CLIENT_ID", "")
 ZOHO_CLIENT_SECRET     = os.getenv("ZOHO_CLIENT_SECRET", "")
 ZOHO_REDIRECT_URI      = os.getenv("ZOHO_REDIRECT_URI", "http://localhost:8000/auth/callback")
-# AaaServer.profile.READ = Zoho's minimal scope for basic profile (ZUID,
-# email, name) via GET /oauth/user/info. Extend with People scopes in Phase 3.
-ZOHO_SCOPES = os.getenv("ZOHO_SCOPES", "AaaServer.profile.READ")
+# AaaServer.profile.READ = basic profile (ZUID, email, name) via
+# /oauth/user/info. The ZOHOPEOPLE.* scopes (Phase 3) grant read access to
+# leave/employee/forms data via the People API — see mcp_server/.
+ZOHO_SCOPES = os.getenv(
+    "ZOHO_SCOPES",
+    "AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,ZOHOPEOPLE.forms.READ",
+)
+# Zoho People's own API domain — same per-DC pattern as ZOHO_ACCOUNTS_BASE_URL
+# (people.zoho.com / .in / .eu / ...), but a genuinely different host, not
+# just a different path on the accounts domain.
+ZOHO_PEOPLE_BASE_URL = os.getenv("ZOHO_PEOPLE_BASE_URL", "https://people.zoho.com")
 
 # ── Backend Session Settings ──────────────────────────────────────
 # No insecure fallback on purpose: an empty/default signing key would let

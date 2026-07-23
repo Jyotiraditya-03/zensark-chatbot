@@ -55,6 +55,7 @@ from document_processor import (
 )
 from auth.router import router as auth_router
 from auth.dependencies import CurrentUser, get_current_user, require_admin
+from mcp_server.router import router as mcp_router
 
 console = Console()
 
@@ -113,6 +114,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(mcp_router)
 
 
 # -- Pydantic Models -------------------------------------------
