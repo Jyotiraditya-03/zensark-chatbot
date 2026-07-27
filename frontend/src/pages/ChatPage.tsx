@@ -283,6 +283,28 @@ export default function ChatPage() {
     }
   }, [isPending]);
 
+  // Return focus to the input once a response finishes streaming, matching
+  // ChatGPT/Claude/Perplexity-style behavior. The textarea is intentionally
+  // `disabled` while isPending is true (so the user can't type mid-stream) —
+  // browsers auto-blur a control the instant it becomes disabled, which is
+  // the actual reason focus is lost today. Re-enabling it doesn't restore
+  // focus on its own, so this effect does that explicitly, exactly when
+  // isPending flips true→false (not on mount, not while still pending).
+  const wasPendingRef = useRef(false);
+  useEffect(() => {
+    const justFinished = wasPendingRef.current && !isPending;
+    wasPendingRef.current = isPending;
+    if (!justFinished || !sessionId) return;
+
+    const active = document.activeElement;
+    const userFocusedElsewhere =
+      active && active !== document.body && active !== textareaRef.current;
+    const modalOpen = document.querySelector('[role="dialog"]') !== null;
+    if (userFocusedElsewhere || modalOpen) return;
+
+    textareaRef.current?.focus();
+  }, [isPending, sessionId]);
+
   const allMessages = [...messages, ...optimisticMessages];
 
   /* Auto-scroll */
