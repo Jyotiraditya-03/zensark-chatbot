@@ -22,9 +22,18 @@ class IntentCategory(str, Enum):
     REPORTING_MANAGER = "reporting_manager"
     ATTENDANCE = "attendance"
     HOLIDAY_CALENDAR = "holiday_calendar"
+    MY_LEAVE_REQUESTS = "my_leave_requests"
     # Phase 6, admin/HR only - required_role gates these below.
     ORG_LEAVE_SUMMARY = "org_leave_summary"
     TEAM_ROSTER = "team_roster"
+    # Phase 7, admin/HR only.
+    PENDING_APPROVALS = "pending_approvals"
+    ORG_LEAVE_CALENDAR = "org_leave_calendar"
+    HR_ANALYTICS = "hr_analytics"
+    # Phase 8, admin/HR only - the one write action chat supports (see
+    # mcp_server/tools.py's current_question / _match_pending_requests).
+    ADMIN_APPROVE_LEAVE = "admin_approve_leave"
+    ADMIN_REJECT_LEAVE = "admin_reject_leave"
     UNKNOWN = "unknown"
 
 
@@ -58,16 +67,33 @@ _REGISTRY: Dict[IntentCategory, RouteTarget] = {
     IntentCategory.EMPLOYEE_LEAVE_BALANCE: RouteTarget(DestinationType.MCP_TOOL, tool_name="get_leave_balance"),
     IntentCategory.EMPLOYEE_PROFILE: RouteTarget(DestinationType.MCP_TOOL, tool_name="get_employee_profile"),
     IntentCategory.REPORTING_MANAGER: RouteTarget(DestinationType.MCP_TOOL, tool_name="get_reporting_manager"),
-    # No MCP tool exists for these yet (Phase 3 shipped 3 tools) - registered
-    # so the classifier can still name them instead of dumping everything
-    # HR-shaped into UNKNOWN, while dispatch degrades gracefully.
-    IntentCategory.ATTENDANCE: RouteTarget(DestinationType.UNAVAILABLE),
-    IntentCategory.HOLIDAY_CALENDAR: RouteTarget(DestinationType.UNAVAILABLE),
+    # Phase 7: both of these now have real tools (Phase 3/6 shipped without
+    # them, registered as UNAVAILABLE in the meantime so the classifier
+    # could still name them instead of dumping everything HR-shaped into
+    # UNKNOWN).
+    IntentCategory.ATTENDANCE: RouteTarget(DestinationType.MCP_TOOL, tool_name="get_my_attendance"),
+    IntentCategory.HOLIDAY_CALENDAR: RouteTarget(DestinationType.MCP_TOOL, tool_name="get_holiday_calendar"),
+    IntentCategory.MY_LEAVE_REQUESTS: RouteTarget(DestinationType.MCP_TOOL, tool_name="get_my_leave_requests"),
     IntentCategory.ORG_LEAVE_SUMMARY: RouteTarget(
         DestinationType.MCP_TOOL, tool_name="get_org_leave_summary", required_role="admin"
     ),
     IntentCategory.TEAM_ROSTER: RouteTarget(
         DestinationType.MCP_TOOL, tool_name="list_team_roster", required_role="admin"
+    ),
+    IntentCategory.PENDING_APPROVALS: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="list_pending_leave_requests", required_role="admin"
+    ),
+    IntentCategory.ORG_LEAVE_CALENDAR: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="get_org_leave_calendar", required_role="admin"
+    ),
+    IntentCategory.HR_ANALYTICS: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="get_hr_analytics_summary", required_role="admin"
+    ),
+    IntentCategory.ADMIN_APPROVE_LEAVE: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="admin_approve_leave_via_chat", required_role="admin"
+    ),
+    IntentCategory.ADMIN_REJECT_LEAVE: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="admin_reject_leave_via_chat", required_role="admin"
     ),
 }
 

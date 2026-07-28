@@ -66,7 +66,17 @@ async def dispatch(target: RouteTarget, user: CurrentUser, question: str, memory
             return DispatchResult(answer=answer, error_type="forbidden")
 
         from mcp_server.server import call_tool
-        outcome = await call_tool(target.tool_name, user)
+        from mcp_server.tools import current_question
+
+        # Read only by the two admin chat-action tools (approve/reject a
+        # named pending request) - see mcp_server/tools.py's current_question
+        # docstring for why this is a ContextVar rather than a third handler
+        # argument threaded through every tool.
+        token = current_question.set(question)
+        try:
+            outcome = await call_tool(target.tool_name, user)
+        finally:
+            current_question.reset(token)
         if outcome.get("status") == "ok":
             answer = fmt.format_mcp_result(target.tool_name, outcome.get("result", {}))
             error_type = None

@@ -43,7 +43,7 @@ from config import (
     DOCUMENTS_DIR, LLM_MODEL, EMBEDDING_MODEL,
     MAX_UPLOAD_FILES, MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS,
     USE_GROQ_API, GROQ_API_KEY, GROQ_MODEL,
-    FRONTEND_URL, ENABLE_INTERNAL_LOGIN, DIRECTORY_SYNC_INTERVAL_MINUTES,
+    FRONTEND_URL, DIRECTORY_SYNC_INTERVAL_MINUTES,
 )
 from rag_chain import get_rag_chain, ConversationMemory
 from retriever import get_vectorstore_stats, reload_vectorstore
@@ -56,6 +56,7 @@ from document_processor import (
 from auth.router import router as auth_router
 from auth.dependencies import CurrentUser, get_current_user, require_admin
 from mcp_server.router import router as mcp_router
+from hr.router import router as hr_router
 from router.chat_orchestrator import handle_chat_request
 
 console = Console()
@@ -85,7 +86,15 @@ _directory_sync_task: Optional[asyncio.Task] = None
 async def _directory_sync_loop() -> None:
     """Keeps the employee directory (auth/directory.py) from going stale
     without a redeploy - see its module docstring for why this exists
-    instead of a one-time startup sync."""
+    instead of a one-time startup sync.
+
+    Runs whenever the admin connection is configured, not just when
+    ENABLE_INTERNAL_LOGIN is on (Phase 7): the HR dashboard's Directory
+    page, admin analytics, and the "who's out"/approval-queue employee-name
+    lookups all read from this same cached directory now, independent of
+    which login method is enabled. Harmless to start even with no admin
+    connection configured - AdminConnectionError is caught below and it
+    just keeps retrying on schedule."""
     from auth.admin_connection import AdminConnectionError
     from auth.directory import employee_directory
 
@@ -104,20 +113,40 @@ async def _directory_sync_loop() -> None:
 async def lifespan(app: FastAPI):
     global _directory_sync_task
     console.print("[cyan]Starting Zensark AI Assistant API v2...[/cyan]")
+
+    # Phase 8: the database pool + schema must exist before any store's
+    # hydrate() runs - see db.py's module docstring for the cache-aside
+    # design (reads stay sync against each module's in-memory cache; this
+    # is what fills that cache from Postgres at startup).
+    import db
+    from auth.accounts import internal_accounts
+    from auth.directory import employee_directory
+    from auth.token_vault import token_vault
+    from hr import notifications as notif
+    from hr.leave_policy import leave_policy_store
+
+    await db.init_pool()
+    await token_vault.hydrate()
+    await internal_accounts.hydrate()
+    await employee_directory.hydrate()
+    await leave_policy_store.hydrate()
+    await notif.hydrate()
+
     chain = get_rag_chain()
     chain.initialize()
 
-    if ENABLE_INTERNAL_LOGIN:
-        # Best-effort: don't block/crash startup if the admin connection
-        # isn't configured yet (see docs/ZOHO_ADMIN_TOKEN_SETUP.md) - the
-        # loop below keeps retrying on its own schedule.
-        _directory_sync_task = asyncio.create_task(_directory_sync_loop())
+    # Best-effort: don't block/crash startup if the admin connection isn't
+    # configured yet (see docs/ZOHO_ADMIN_TOKEN_SETUP.md) - the loop below
+    # keeps retrying on its own schedule. Always started now (not just when
+    # ENABLE_INTERNAL_LOGIN is on) - see _directory_sync_loop's docstring.
+    _directory_sync_task = asyncio.create_task(_directory_sync_loop())
 
     console.print("[green][OK] API ready![/green]")
     yield
     console.print("[yellow]Shutting down...[/yellow]")
     if _directory_sync_task is not None:
         _directory_sync_task.cancel()
+    await db.close_pool()
     from mcp_server.zoho_people_client import aclose_http_client
     await aclose_http_client()
 
@@ -149,6 +178,7 @@ app.add_middleware(
 
 app.include_router(auth_router)
 app.include_router(mcp_router)
+app.include_router(hr_router)
 
 
 # -- Pydantic Models -------------------------------------------

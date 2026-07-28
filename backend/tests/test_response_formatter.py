@@ -95,6 +95,122 @@ def test_format_team_roster_empty():
     assert "couldn't find" in text.lower()
 
 
+def test_format_leave_balance_includes_accrual_projection_when_present():
+    result = {"balances": [
+        {
+            "leave_type": "Earned Leave", "balance": 12, "booked": None,
+            "entitlement": 12.0,
+            "accrual": {"next_accrual_date": "2026-08-01", "days_until": 5, "accrual_amount": 1.0},
+        },
+    ]}
+    text = fmt.format_mcp_result("get_leave_balance", result)
+    assert "of 12.0/year" in text
+    assert "1.0 day(s) accrue in 5 day(s)" in text
+    assert "2026-08-01" in text
+
+
+def test_format_leave_balance_omits_projection_when_no_policy_configured():
+    result = {"balances": [
+        {"leave_type": "Casual Leave", "balance": 3, "booked": None, "entitlement": None, "accrual": None},
+    ]}
+    text = fmt.format_mcp_result("get_leave_balance", result)
+    assert "Casual Leave: 3 day(s) available" in text
+    assert "accrue" not in text
+
+
+def test_format_holiday_calendar_with_data():
+    text = fmt.format_mcp_result("get_holiday_calendar", {"holidays": [{"name": "New Year", "date": "01-Jan-2026"}]})
+    assert "New Year" in text
+    assert "01-Jan-2026" in text
+
+
+def test_format_holiday_calendar_empty():
+    text = fmt.format_mcp_result("get_holiday_calendar", {"holidays": []})
+    assert "couldn't find" in text.lower()
+
+
+def test_format_my_leave_requests_with_data():
+    result = {"requests": [
+        {"leave_type": "Earned Leave", "from_date": "2026-08-01", "to_date": "2026-08-03", "status": "Pending"},
+    ]}
+    text = fmt.format_mcp_result("get_my_leave_requests", result)
+    assert "Earned Leave" in text
+    assert "Pending" in text
+
+
+def test_format_my_attendance_with_data():
+    result = {"attendance": [{"date": "2026-07-27", "check_in": "09:00", "check_out": "18:00"}]}
+    text = fmt.format_mcp_result("get_my_attendance", result)
+    assert "09:00" in text
+    assert "18:00" in text
+
+
+def test_format_pending_leave_requests_with_data():
+    result = {"requests": [
+        {"employee_name": "Ada Lovelace", "leave_type": "Sick Leave", "from_date": "2026-08-01", "to_date": "2026-08-02"},
+    ]}
+    text = fmt.format_mcp_result("list_pending_leave_requests", result)
+    assert "1 leave request(s)" in text
+    assert "Ada Lovelace" in text
+
+
+def test_format_pending_leave_requests_empty():
+    text = fmt.format_mcp_result("list_pending_leave_requests", {"requests": []})
+    assert "no leave requests" in text.lower()
+
+
+def test_format_org_leave_calendar_with_data():
+    result = {"who_is_out": [{"employee_name": "Ada Lovelace", "from_date": "2026-08-01", "to_date": "2026-08-02"}]}
+    text = fmt.format_mcp_result("get_org_leave_calendar", result)
+    assert "Ada Lovelace" in text
+
+
+def test_format_hr_analytics_summary():
+    result = {"headcount_total": 5, "headcount_by_department": {"Engineering": 3, "Sales": 2}}
+    text = fmt.format_mcp_result("get_hr_analytics_summary", result)
+    assert "Total headcount: 5" in text
+    assert "Engineering: 3" in text
+
+
+def test_format_admin_approve_leave_approved():
+    result = {"resolution": "approved", "request": {
+        "employee_name": "Ada Lovelace", "leave_type": "Earned Leave", "from_date": "2026-08-01", "to_date": "2026-08-02",
+    }}
+    text = fmt.format_mcp_result("admin_approve_leave_via_chat", result)
+    assert "Approved Ada Lovelace's Earned Leave request" in text
+
+
+def test_format_admin_reject_leave_rejected():
+    result = {"resolution": "rejected", "request": {
+        "employee_name": "Ada Lovelace", "leave_type": "Sick Leave", "from_date": "2026-08-01", "to_date": "2026-08-02",
+    }}
+    text = fmt.format_mcp_result("admin_reject_leave_via_chat", result)
+    assert "Rejected Ada Lovelace's Sick Leave request" in text
+
+
+def test_format_admin_leave_action_none_pending():
+    text = fmt.format_mcp_result("admin_approve_leave_via_chat", {"resolution": "none_pending"})
+    assert "no leave requests" in text.lower()
+
+
+def test_format_admin_leave_action_no_match_lists_pending_employees():
+    result = {"resolution": "no_match", "pending": [{"employee_name": "Ada Lovelace"}, {"employee_name": "Grace Hopper"}]}
+    text = fmt.format_mcp_result("admin_reject_leave_via_chat", result)
+    assert "Ada Lovelace" in text
+    assert "Grace Hopper" in text
+
+
+def test_format_admin_leave_action_ambiguous_lists_matches():
+    result = {"resolution": "ambiguous", "matches": [
+        {"employee_name": "Ada Lovelace", "leave_type": "Earned Leave", "from_date": "2026-08-01", "to_date": "2026-08-02"},
+        {"employee_name": "Ada Lovelace", "leave_type": "Sick Leave", "from_date": "2026-08-10", "to_date": "2026-08-10"},
+    ]}
+    text = fmt.format_mcp_result("admin_approve_leave_via_chat", result)
+    assert "more than one" in text.lower()
+    assert "Earned Leave" in text
+    assert "Sick Leave" in text
+
+
 def test_format_forbidden_never_leaks_internal_system_names():
     text = fmt.format_forbidden()
     lowered = text.lower()

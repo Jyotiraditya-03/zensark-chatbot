@@ -35,3 +35,6 @@ httpx==0.27.0
 pyjwt==2.9.0
 cryptography==43.0.3
 bcrypt==4.2.1
+
+# Persistence (Phase 8) - Postgres, no ORM (see backend/db.py)
+asyncpg==0.30.0

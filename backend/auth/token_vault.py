@@ -1,17 +1,13 @@
 # ============================================================
-# auth/token_vault.py - Encrypted, in-memory Zoho token storage
+# auth/token_vault.py - Encrypted Zoho token storage
 #
 # Per ADD §3/§11: refresh tokens are encrypted at rest and keyed by
-# employee (ZUID). Storage is in-memory for this phase, matching the
-# existing app's session-storage pattern (see `sessions` in api.py) —
-# it does not survive a restart, which just means an employee logs in
-# again. That's an accepted, documented limitation (README already
-# carries the same caveat for chat sessions), not a data-loss risk,
-# since Zoho remains the source of truth for the employee's own consent.
-#
-# Swapping this for a persistent store (SQLite/Redis) later is a
-# drop-in replacement — nothing outside this module knows how it's
-# backed.
+# employee (ZUID). Phase 8: backed by Postgres (db.py) instead of pure
+# in-memory - a restart no longer forces every employee to re-authenticate
+# via Zoho OAuth. Reads stay synchronous, served from the in-memory cache
+# (hydrated from the DB once at startup); only writes are async and write
+# through to the DB after updating the cache - see db.py's module docstring
+# for why this cache-aside shape was chosen over "every read hits the DB."
 # ============================================================
 
 import sys
@@ -24,6 +20,7 @@ from typing import Dict, Optional
 from cryptography.fernet import Fernet, InvalidToken
 
 sys.path.append(str(Path(__file__).parent.parent))
+import db
 from config import TOKEN_ENCRYPTION_KEY
 
 
@@ -54,7 +51,23 @@ class TokenVault:
         self._store: Dict[str, _Record] = {}
         self._lock = Lock()
 
-    def store(
+    async def hydrate(self) -> None:
+        """Loads every row from Postgres into the in-memory cache - called
+        once from api.py's lifespan startup, after db.init_pool()."""
+        rows = await db.fetch(
+            "SELECT zuid, encrypted_refresh_token, encrypted_access_token, "
+            "access_token_expires_at, accounts_base_url FROM token_vault"
+        )
+        with self._lock:
+            for row in rows:
+                self._store[row["zuid"]] = _Record(
+                    encrypted_refresh_token=row["encrypted_refresh_token"].encode(),
+                    encrypted_access_token=row["encrypted_access_token"].encode(),
+                    access_token_expires_at=row["access_token_expires_at"],
+                    accounts_base_url=row["accounts_base_url"],
+                )
+
+    async def store(
         self,
         zuid: str,
         refresh_token: str,
@@ -71,19 +84,45 @@ class TokenVault:
         )
         with self._lock:
             self._store[zuid] = record
+        await db.execute(
+            """
+            INSERT INTO token_vault
+                (zuid, encrypted_refresh_token, encrypted_access_token, access_token_expires_at, accounts_base_url, updated_at)
+            VALUES ($1, $2, $3, $4, $5, now())
+            ON CONFLICT (zuid) DO UPDATE SET
+                encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
+                encrypted_access_token = EXCLUDED.encrypted_access_token,
+                access_token_expires_at = EXCLUDED.access_token_expires_at,
+                accounts_base_url = EXCLUDED.accounts_base_url,
+                updated_at = now()
+            """,
+            zuid,
+            record.encrypted_refresh_token.decode(),
+            record.encrypted_access_token.decode(),
+            record.access_token_expires_at,
+            accounts_base_url,
+        )
 
     def get_accounts_base_url(self, zuid: str) -> Optional[str]:
         with self._lock:
             record = self._store.get(zuid)
         return record.accounts_base_url if record else None
 
-    def update_access_token(self, zuid: str, access_token: str, expires_in: int) -> None:
+    async def update_access_token(self, zuid: str, access_token: str, expires_in: int) -> None:
         with self._lock:
             record = self._store.get(zuid)
             if record is None:
                 raise TokenVaultError(f"No token record for {zuid}; store() must run first.")
             record.encrypted_access_token = _fernet.encrypt(access_token.encode())
             record.access_token_expires_at = time.time() + max(expires_in - 30, 0)
+            encrypted_access_token = record.encrypted_access_token
+            expires_at = record.access_token_expires_at
+        await db.execute(
+            "UPDATE token_vault SET encrypted_access_token = $2, access_token_expires_at = $3, updated_at = now() WHERE zuid = $1",
+            zuid,
+            encrypted_access_token.decode(),
+            expires_at,
+        )
 
     def get_refresh_token(self, zuid: str) -> Optional[str]:
         with self._lock:
@@ -110,9 +149,10 @@ class TokenVault:
         except InvalidToken:
             return None
 
-    def clear(self, zuid: str) -> None:
+    async def clear(self, zuid: str) -> None:
         with self._lock:
             self._store.pop(zuid, None)
+        await db.execute("DELETE FROM token_vault WHERE zuid = $1", zuid)
 
 
 # Singleton, mirroring the existing `sessions` dict pattern in api.py.

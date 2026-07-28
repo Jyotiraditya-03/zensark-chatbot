@@ -26,6 +26,9 @@ data/documents/*.docx
 !data/documents/employee_handbook.txt
 !data/documents/it_security_policy.md
 
+# Admin-configured leave accrual policy (local/instance state, not source)
+data/leave_policy.json
+
 # IDE
 .vscode/
 .idea/

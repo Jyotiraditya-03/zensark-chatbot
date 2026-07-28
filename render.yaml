@@ -1,0 +1,69 @@
+# Render Blueprint — one-step deploy: creates the web service (the same
+# multi-stage Dockerfile used for local/manual Docker builds) and a
+# Postgres database, wiring DATABASE_URL between them automatically.
+#
+# What this does NOT do: fill in secrets. Render Blueprints deliberately
+# never auto-populate `sync: false` values - after this Blueprint provisions
+# both resources, set each one once in the Render dashboard (service ->
+# Environment tab). See README's Environment Variables table for what each
+# one is and how to generate SESSION_SECRET_KEY / TOKEN_ENCRYPTION_KEY.
+#
+# Render's free Postgres tier expires after 30 days (goes read-only, then
+# is deleted) unless upgraded to a paid plan - fine for trying this out,
+# not for anything meant to keep running unattended.
+
+databases:
+  - name: zensark-db
+    plan: free
+
+services:
+  - type: web
+    name: zensark-mcp
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /status
+    envVars:
+      # Wired automatically from the database above - see backend/db.py.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: zensark-db
+          property: connectionString
+
+      # -- Secrets: set these once in the dashboard after the Blueprint runs --
+      - key: SESSION_SECRET_KEY
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: ZOHO_CLIENT_ID
+        sync: false
+      - key: ZOHO_CLIENT_SECRET
+        sync: false
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: ZOHO_ADMIN_REFRESH_TOKEN
+        sync: false
+      - key: ZOHO_ADMIN_CLIENT_ID
+        sync: false
+      - key: ZOHO_ADMIN_CLIENT_SECRET
+        sync: false
+      # Must exactly match this service's actual public URL once Render
+      # assigns/you configure one - can't be guessed in advance here, and
+      # ZOHO_REDIRECT_URI additionally has to match what's registered in
+      # Zoho's API Console.
+      - key: FRONTEND_URL
+        sync: false
+      - key: ZOHO_REDIRECT_URI
+        sync: false
+
+      # -- Non-secret: sensible defaults, override in the dashboard if needed --
+      - key: USE_GROQ_API
+        value: "true"
+      - key: SESSION_COOKIE_SECURE
+        value: "true"
+      - key: ENABLE_INTERNAL_LOGIN
+        value: "false"

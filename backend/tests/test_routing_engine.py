@@ -23,9 +23,49 @@ def test_mcp_intents_resolve_to_the_right_tool():
     assert manager.tool_name == "get_reporting_manager"
 
 
-def test_unbuilt_intents_resolve_to_unavailable_not_a_crash():
-    assert resolve(IntentCategory.ATTENDANCE).destination == DestinationType.UNAVAILABLE
-    assert resolve(IntentCategory.HOLIDAY_CALENDAR).destination == DestinationType.UNAVAILABLE
+def test_phase_7_intents_resolve_to_the_right_tool():
+    # Phase 3/6 shipped ATTENDANCE/HOLIDAY_CALENDAR as UNAVAILABLE
+    # placeholders (see git history) - Phase 7 gives them real tools.
+    attendance = resolve(IntentCategory.ATTENDANCE)
+    assert attendance.destination == DestinationType.MCP_TOOL
+    assert attendance.tool_name == "get_my_attendance"
+
+    holidays = resolve(IntentCategory.HOLIDAY_CALENDAR)
+    assert holidays.destination == DestinationType.MCP_TOOL
+    assert holidays.tool_name == "get_holiday_calendar"
+
+    my_requests = resolve(IntentCategory.MY_LEAVE_REQUESTS)
+    assert my_requests.destination == DestinationType.MCP_TOOL
+    assert my_requests.tool_name == "get_my_leave_requests"
+
+
+def test_phase_7_admin_intents_are_role_gated():
+    pending = resolve(IntentCategory.PENDING_APPROVALS)
+    assert pending.destination == DestinationType.MCP_TOOL
+    assert pending.tool_name == "list_pending_leave_requests"
+    assert pending.required_role == "admin"
+
+    calendar = resolve(IntentCategory.ORG_LEAVE_CALENDAR)
+    assert calendar.destination == DestinationType.MCP_TOOL
+    assert calendar.tool_name == "get_org_leave_calendar"
+    assert calendar.required_role == "admin"
+
+    analytics = resolve(IntentCategory.HR_ANALYTICS)
+    assert analytics.destination == DestinationType.MCP_TOOL
+    assert analytics.tool_name == "get_hr_analytics_summary"
+    assert analytics.required_role == "admin"
+
+
+def test_phase_8_admin_chat_action_intents_are_role_gated():
+    approve = resolve(IntentCategory.ADMIN_APPROVE_LEAVE)
+    assert approve.destination == DestinationType.MCP_TOOL
+    assert approve.tool_name == "admin_approve_leave_via_chat"
+    assert approve.required_role == "admin"
+
+    reject = resolve(IntentCategory.ADMIN_REJECT_LEAVE)
+    assert reject.destination == DestinationType.MCP_TOOL
+    assert reject.tool_name == "admin_reject_leave_via_chat"
+    assert reject.required_role == "admin"
 
 
 def test_unregistered_intent_degrades_gracefully():

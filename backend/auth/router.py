@@ -96,7 +96,7 @@ async def callback(
         console.print("[yellow][auth] Warning: no refresh_token returned by Zoho.[/yellow]")
 
     role = resolve_role(user_info.email)
-    token_vault.store(
+    await token_vault.store(
         zuid=user_info.zuid,
         refresh_token=tokens.refresh_token or "",
         access_token=tokens.access_token,
@@ -118,7 +118,7 @@ async def callback(
 
 @router.post("/logout")
 async def logout(response: Response, user: CurrentUser = Depends(get_current_user)) -> dict:
-    token_vault.clear(user.zuid)
+    await token_vault.clear(user.zuid)
     clear_session_cookie(response)
     return {"message": "Logged out."}
 
@@ -186,7 +186,7 @@ async def internal_claim(body: ClaimRequest, response: Response) -> dict:
         )
 
     try:
-        internal_accounts.claim(email, body.password)
+        await internal_accounts.claim(email, body.password)
     except AccountError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 

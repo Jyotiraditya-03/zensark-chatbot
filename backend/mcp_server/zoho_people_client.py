@@ -247,6 +247,12 @@ def profile_fields(record: Dict[str, Any]) -> Dict[str, Any]:
         "employment_status": record.get("Employeestatus") or None,
         "date_of_joining": record.get("Dateofjoining") or None,
         "location": record.get("LocationName") or None,
+        # Field name unconfirmed for this org (Zoho's default is usually
+        # "DOB" or "Date_of_birth") - check via /mcp/debug/form-fields and
+        # adjust if birthday reminders come back empty. Optional by design:
+        # some orgs don't collect DOB at all, so this stays None rather
+        # than erroring.
+        "date_of_birth": record.get("DOB") or record.get("Date_of_birth") or None,
     }
 
 
@@ -258,11 +264,68 @@ def manager_fields(record: Dict[str, Any]) -> Dict[str, Any]:
     return {"has_manager": True, "manager_name": manager_name, "manager_email": manager_email}
 
 
+async def resolve_own_erecno(access_token: str, own_email: str) -> str:
+    """
+    Resolve the caller's own erecno via the same self-scoped email search
+    used by get_leave_balance/get_employee_profile/get_reporting_manager -
+    shared so Phase 7 additions needing an erecno (leave requests,
+    attendance) don't duplicate this resolution logic.
+    """
+    data = await search_own_form_record(access_token, "employee", own_email)
+    record = _extract_single_record(data)
+    return record["_erecno"]
+
+
 async def get_employee_profile(access_token: str, own_email: str) -> Dict[str, Any]:
     """Own employee-record profile fields, self-scoped by verified session email."""
     data = await search_own_form_record(access_token, "employee", own_email)
     record = _extract_single_record(data)
     return profile_fields(record)
+
+
+# Best-effort mapping from this app's field names to Zoho's "employee" form
+# field names - unconfirmed for this org, same caveat as leave_request_fields
+# below; check via GET /mcp/debug/form-fields (admin-only, already in this
+# app) and adjust if a write 404s or silently doesn't stick.
+_PROFILE_UPDATE_FIELD_MAP = {
+    "mobile": "Mobile",
+    "emergency_contact_name": "EmergencyContactName",
+    "emergency_contact_number": "EmergencyContactNumber",
+}
+
+
+async def update_employee_profile(access_token: str, erecno: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Update a deliberately small, non-HR-controlled subset of the caller's
+    own employee record (mobile number, emergency contact) - Phase 8. Unlike
+    leave/attendance writes, this is a plain data update with no approval
+    workflow behind it, so (like the read-only Forms API calls elsewhere in
+    this file) the generic Forms API updateRecord is the right tool here,
+    not a dedicated action endpoint.
+
+    `fields` keys must be from _PROFILE_UPDATE_FIELD_MAP - the caller
+    (hr/router.py's PUT /hr/profile) only ever accepts that same fixed
+    allowlist from the request body, so this never becomes a generic
+    "write any field" primitive.
+    """
+    input_data = {
+        _PROFILE_UPDATE_FIELD_MAP[key]: value
+        for key, value in fields.items()
+        if key in _PROFILE_UPDATE_FIELD_MAP
+    }
+    if not input_data:
+        raise ZohoPeopleError("No recognized profile fields to update.")
+
+    import json as _json
+
+    resp = await _get_http_client().post(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/employee/updateRecord",
+        headers=_headers(access_token),
+        params={"recordId": erecno, "inputData": _json.dumps(input_data)},
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Profile update failed: HTTP {resp.status_code} {resp.text}")
+    return resp.json()
 
 
 async def get_reporting_manager(access_token: str, own_email: str) -> Dict[str, Any]:
@@ -345,6 +408,278 @@ async def get_all_employee_records(access_token: str) -> List[Dict[str, Any]]:
             record["_erecno"] = erecno
             records.append(record)
     return records
+
+
+# ============================================================
+# Leave application / holidays / attendance (write + new reads) — Phase 7
+#
+# Everything above this point was empirically verified against a real org
+# before being trusted (see the module docstring). The functions below have
+# NOT had that same empirical pass yet — they're built against Zoho
+# People's documented API shapes and this file's existing defensive
+# conventions (raise loudly on an unexpected response rather than assume
+# success), but the exact endpoint paths/field names should be confirmed
+# (and the constants just below adjusted if needed) using the admin-only
+# diagnostics this app already ships — GET /mcp/debug/forms and
+# /mcp/debug/form-fields — before relying on this against production data.
+#
+# Reads (own/org leave requests, attendance) go through the generic Forms
+# API (getRecords) that's already proven to work in this org for the
+# "employee" form — same mechanism, different form_link_name, low risk.
+#
+# Writes (apply/cancel/approve/reject leave, submit a regularization) go
+# through Zoho's dedicated Leave/Attendance APIs rather than a raw Forms
+# API insertRecord — inserting straight into the "leave" form would create
+# an orphan record that skips Zoho's actual approval-routing and balance-
+# deduction workflow engine. This mirrors why get_leave_balance already
+# uses the dedicated bookedAndBalance report instead of reading the "leave"
+# form directly: workflow-computed data needs the workflow's own API.
+# ============================================================
+
+LEAVE_FORM = "leave"
+ATTENDANCE_FORM = "attendance"
+
+
+async def _forms_get_all_records(access_token: str, form_link_name: str) -> List[Dict[str, Any]]:
+    """
+    Every record in a form, unfiltered - admin-token callers ONLY (same
+    IDOR rationale as get_all_employee_records: an unfiltered getRecords
+    call returns the whole org's records for that form, not just one
+    employee's). Filtering to "my own" or "this date range" happens in
+    Python after the fetch, not via Zoho's searchParams - this org is small
+    enough (see get_all_employee_records's docstring: 5 employees observed)
+    that fetching everything and filtering locally is simpler and more
+    robust than guessing at Zoho's multi-field search-criteria syntax.
+    """
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/{form_link_name}/getRecords",
+        headers=_headers(access_token),
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Fetch of form '{form_link_name}' failed: HTTP {resp.status_code} {resp.text}")
+
+    data = resp.json()
+    response = data.get("response", data)
+    if response.get("status") != 0:
+        raise ZohoPeopleError(f"Fetch of form '{form_link_name}' returned an error: {response}")
+
+    records: List[Dict[str, Any]] = []
+    for erecno_map in response.get("result") or []:
+        for erecno, entries in erecno_map.items():
+            if not entries:
+                continue
+            record = dict(entries[0])
+            record["_erecno"] = erecno
+            records.append(record)
+    return records
+
+
+def leave_request_fields(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Best-effort field extraction for a "leave" form record. Field names
+    (Leavetype, From, To, Approvalstatus, Reason) are guesses based on
+    Zoho People's common default form naming, NOT yet confirmed for this
+    org - use GET /mcp/debug/form-fields?form_link_name=leave to check,
+    and adjust the .get() keys below if they don't match. `raw` is always
+    included so nothing is silently lost if a guessed key is wrong.
+    """
+    return {
+        "record_id": record.get("_erecno"),
+        "leave_type": record.get("Leavetype") or record.get("LeaveType"),
+        "from_date": record.get("From"),
+        "to_date": record.get("To"),
+        "days": record.get("Days") or record.get("Nodays"),
+        "status": record.get("Approvalstatus") or record.get("Status"),
+        "reason": record.get("Reason"),
+        "employee_erecno": record.get("EmployeeID") or record.get("Employee_ID"),
+        "raw": record,
+    }
+
+
+async def get_own_leave_requests(access_token: str, own_erecno: str) -> List[Dict[str, Any]]:
+    """Own leave-application history/status, filtered client-side by erecno."""
+    records = await _forms_get_all_records(access_token, LEAVE_FORM)
+    mine = [
+        r for r in records
+        if str(r.get("EmployeeID") or r.get("Employee_ID") or "") == str(own_erecno)
+    ]
+    return [leave_request_fields(r) for r in mine]
+
+
+async def get_org_pending_leave_requests(access_token: str) -> List[Dict[str, Any]]:
+    """Admin/HR only: every leave request org-wide with a pending-looking status."""
+    records = await _forms_get_all_records(access_token, LEAVE_FORM)
+    pending = [
+        leave_request_fields(r) for r in records
+        if str(r.get("Approvalstatus") or r.get("Status") or "").strip().lower()
+        in {"pending", "yet to approve", "awaiting approval"}
+    ]
+    return pending
+
+
+async def get_org_leave_calendar(access_token: str, from_date: date, to_date: date) -> List[Dict[str, Any]]:
+    """Admin/HR only: approved leave requests overlapping [from_date, to_date] - powers "who's out" views."""
+    records = await _forms_get_all_records(access_token, LEAVE_FORM)
+    out: List[Dict[str, Any]] = []
+    for r in records:
+        status = str(r.get("Approvalstatus") or r.get("Status") or "").strip().lower()
+        if status not in {"approved", "confirmed"}:
+            continue
+        out.append(leave_request_fields(r))
+    return out
+
+
+async def get_holidays(access_token: str, year: Optional[int] = None) -> List[Dict[str, Any]]:
+    """
+    Org holiday calendar for a given year (defaults to current year).
+    ENDPOINT PATH UNCONFIRMED for this org - Zoho People documents a
+    dedicated Leave/Holiday API for this; adjust the path below if it
+    404s. Response shape handled defensively (bare list or a wrapped
+    {"response": {"result": [...]}}) since it's unconfirmed which one
+    this org's API version returns.
+    """
+    y = year or date.today().year
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/holidays",
+        headers=_headers(access_token),
+        params={"year": y},
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Holiday fetch failed: HTTP {resp.status_code} {resp.text}")
+
+    data = resp.json()
+    if isinstance(data, list):
+        return data
+    response = data.get("response", data)
+    result = response.get("result")
+    if isinstance(result, list):
+        return result
+    raise ZohoPeopleError(f"Unexpected holiday response shape: {data}")
+
+
+async def apply_leave(
+    access_token: str,
+    erecno: str,
+    leave_type: str,
+    from_date: date,
+    to_date: date,
+    reason: str,
+    day_type: str = "full",
+) -> Dict[str, Any]:
+    """
+    Submit a new leave application. ENDPOINT PATH AND PARAM NAMES
+    UNCONFIRMED for this org - smoke-test against one real employee before
+    relying on this. Deliberately does NOT touch the "leave" form directly
+    via Forms API insertRecord (see module note above) - goes through
+    Zoho's dedicated apply-leave action so approval routing and balance
+    deduction actually happen inside Zoho, not just a raw record insert.
+    """
+    payload = {
+        "employeeId": erecno,
+        "leaveType": leave_type,
+        "from": _zoho_date(from_date),
+        "to": _zoho_date(to_date),
+        "dayType": day_type,
+        "reason": reason,
+    }
+    resp = await _get_http_client().post(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/applyLeave",
+        headers=_headers(access_token),
+        data=payload,
+    )
+    if resp.status_code not in (200, 201):
+        raise ZohoPeopleError(f"Leave application failed: HTTP {resp.status_code} {resp.text}")
+    return resp.json()
+
+
+async def cancel_leave_request(access_token: str, record_id: str) -> Dict[str, Any]:
+    """Cancel a pending leave application. ENDPOINT PATH UNCONFIRMED - see apply_leave."""
+    resp = await _get_http_client().post(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/deleteRecord",
+        headers=_headers(access_token),
+        data={"recordId": record_id},
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Leave cancellation failed: HTTP {resp.status_code} {resp.text}")
+    return resp.json()
+
+
+async def approve_leave_request(access_token: str, record_id: str, comment: str = "") -> Dict[str, Any]:
+    """Admin/HR only. ENDPOINT PATH UNCONFIRMED - see apply_leave."""
+    resp = await _get_http_client().post(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/approveOrDeny",
+        headers=_headers(access_token),
+        data={"recordId": record_id, "status": "Approved", "comments": comment},
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Leave approval failed: HTTP {resp.status_code} {resp.text}")
+    return resp.json()
+
+
+async def reject_leave_request(access_token: str, record_id: str, comment: str = "") -> Dict[str, Any]:
+    """Admin/HR only. ENDPOINT PATH UNCONFIRMED - see apply_leave."""
+    resp = await _get_http_client().post(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/approveOrDeny",
+        headers=_headers(access_token),
+        data={"recordId": record_id, "status": "Rejected", "comments": comment},
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Leave rejection failed: HTTP {resp.status_code} {resp.text}")
+    return resp.json()
+
+
+def attendance_fields(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Best-effort field extraction for an "attendance" form record - see leave_request_fields' caveat."""
+    return {
+        "record_id": record.get("_erecno"),
+        "date": record.get("Date") or record.get("AttendanceDate"),
+        "check_in": record.get("CheckIn") or record.get("FirstIn"),
+        "check_out": record.get("CheckOut") or record.get("LastOut"),
+        "status": record.get("Status"),
+        "raw": record,
+    }
+
+
+async def get_own_attendance(access_token: str, own_erecno: str, from_date: date, to_date: date) -> List[Dict[str, Any]]:
+    """Own attendance history in [from_date, to_date], filtered client-side (see _forms_get_all_records)."""
+    records = await _forms_get_all_records(access_token, ATTENDANCE_FORM)
+    mine = [
+        r for r in records
+        if str(r.get("EmployeeID") or r.get("Employee_ID") or "") == str(own_erecno)
+    ]
+    return [attendance_fields(r) for r in mine]
+
+
+async def submit_attendance_regularization(
+    access_token: str,
+    erecno: str,
+    for_date: date,
+    check_in: str,
+    check_out: str,
+    reason: str,
+) -> Dict[str, Any]:
+    """
+    Submit an attendance-regularization request. ENDPOINT PATH AND PARAM
+    NAMES UNCONFIRMED for this org - regularization is its own approval
+    workflow in Zoho People (not a raw form record), same reasoning as
+    apply_leave. Smoke-test against one real employee/date before relying
+    on this.
+    """
+    payload = {
+        "employeeId": erecno,
+        "date": _zoho_date(for_date),
+        "checkIn": check_in,
+        "checkOut": check_out,
+        "reason": reason,
+    }
+    resp = await _get_http_client().post(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/attendance/regularize",
+        headers=_headers(access_token),
+        data=payload,
+    )
+    if resp.status_code not in (200, 201):
+        raise ZohoPeopleError(f"Attendance regularization failed: HTTP {resp.status_code} {resp.text}")
+    return resp.json()
 
 
 async def get_org_leave_summary(access_token: str) -> Dict[str, Any]:

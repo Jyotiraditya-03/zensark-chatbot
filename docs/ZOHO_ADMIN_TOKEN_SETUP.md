@@ -31,8 +31,16 @@ redirect loop. It's a one-time, ~5-minute process.
 3. Go to the **Generate Code** tab for that Self Client. Fill in:
    - **Scopes** (copy exactly):
      ```
-     AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,ZOHOPEOPLE.forms.READ
+     AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,ZOHOPEOPLE.forms.READ,ZOHOPEOPLE.leave.CREATE,ZOHOPEOPLE.attendance.CREATE
      ```
+     (The last two — `.leave.CREATE` / `.attendance.CREATE` — were added for
+     the HR portal's leave-application/approval and attendance-
+     regularization features. Since `mcp_server/identity.py` prefers this
+     admin connection over any individual employee's token for every tool
+     call, **this Self Client is what actually performs those writes** in
+     the common case — regenerating it with the old, read-only scope list
+     would make Apply Leave / Approve / Regularize fail for everyone, not
+     just internal-login users.)
    - **Time Duration**: 10 minutes (the code only needs to live long enough
      for step 5 below — it is not the long-lived credential).
    - **Scope Description**: something like `Zensark chatbot admin connection`.

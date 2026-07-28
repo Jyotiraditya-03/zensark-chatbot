@@ -18,7 +18,19 @@ _RAW_RECORD = {
 }
 
 
+def _mock_db(monkeypatch):
+    """sync() now writes the whole cache through to Postgres (Phase 8) -
+    faked to a no-op here, same convention as every other Phase 8-migrated
+    store's tests (see test_accounts.py)."""
+    async def fake_execute(query, *args):
+        return "OK"
+
+    monkeypatch.setattr(directory_module.db, "execute", fake_execute)
+
+
 async def test_sync_populates_directory_from_admin_connection(monkeypatch):
+    _mock_db(monkeypatch)
+
     async def fake_get_valid_access_token():
         return "fake-admin-token"
 
@@ -43,6 +55,8 @@ async def test_sync_populates_directory_from_admin_connection(monkeypatch):
 
 
 async def test_directory_entry_profile_and_manager_shape(monkeypatch):
+    _mock_db(monkeypatch)
+
     async def fake_get_valid_access_token():
         return "fake-admin-token"
 
@@ -68,6 +82,8 @@ def test_lookup_unknown_email_returns_none():
 
 
 async def test_sync_skips_records_without_email(monkeypatch):
+    _mock_db(monkeypatch)
+
     async def fake_get_valid_access_token():
         return "fake-admin-token"
 
@@ -83,3 +99,40 @@ async def test_sync_skips_records_without_email(monkeypatch):
     d = EmployeeDirectory()
     count = await d.sync()
     assert count == 0
+
+
+async def test_hydrate_loads_last_synced_directory_from_the_database(monkeypatch):
+    import json
+
+    async def fake_fetch(query):
+        return [{
+            "email": "ada@zensark.com",
+            "json_blob": json.dumps({
+                "erecno": "123", "email": "ada@zensark.com", "employee_id": "EMP001",
+                "first_name": "Ada", "last_name": "Lovelace", "department": "Engineering",
+                "designation": "Analyst", "employment_status": "Active",
+                "date_of_joining": "01-Jan-2020", "location": "Remote",
+                "manager_name": "Grace Hopper", "manager_email": "grace@zensark.com",
+                "date_of_birth": None,
+            }),
+            "synced_at": 123.0,
+        }]
+
+    monkeypatch.setattr(directory_module.db, "fetch", fake_fetch)
+    d = EmployeeDirectory()
+    await d.hydrate()
+
+    assert d.is_synced() is True
+    entry = d.lookup("ada@zensark.com")
+    assert entry is not None
+    assert entry.department == "Engineering"
+
+
+async def test_hydrate_with_no_rows_leaves_directory_unsynced(monkeypatch):
+    async def fake_fetch(query):
+        return []
+
+    monkeypatch.setattr(directory_module.db, "fetch", fake_fetch)
+    d = EmployeeDirectory()
+    await d.hydrate()
+    assert d.is_synced() is False

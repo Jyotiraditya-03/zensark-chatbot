@@ -24,6 +24,15 @@ RULE_CASES = [
     ("Can I get the team leave summary for July?", IntentCategory.ORG_LEAVE_SUMMARY, False),
     ("Show me the team roster", IntentCategory.TEAM_ROSTER, False),
     ("List of employees in Engineering", IntentCategory.TEAM_ROSTER, False),
+    ("What's my attendance history?", IntentCategory.ATTENDANCE, False),
+    ("Can I see the company holiday calendar?", IntentCategory.HOLIDAY_CALENDAR, False),
+    ("Is my leave approved yet?", IntentCategory.MY_LEAVE_REQUESTS, False),
+    ("What's the status of my leave application?", IntentCategory.MY_LEAVE_REQUESTS, False),
+    ("Pull up the leave calendar for the team", IntentCategory.ORG_LEAVE_CALENDAR, False),
+    ("Show me the leave requests to approve", IntentCategory.PENDING_APPROVALS, False),
+    ("What's our current headcount?", IntentCategory.HR_ANALYTICS, False),
+    ("Please approve the leave request", IntentCategory.ADMIN_APPROVE_LEAVE, False),
+    ("Reject the leave request", IntentCategory.ADMIN_REJECT_LEAVE, False),
 ]
 
 

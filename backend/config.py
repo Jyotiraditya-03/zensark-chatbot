@@ -16,6 +16,15 @@ DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
 
 DOCUMENTS_DIR.mkdir(parents=True, exist_ok=True)
 
+# Postgres connection string (Phase 8) - backs every store that used to be
+# pure in-memory (or, for the leave policy, a local JSON file): token_vault,
+# internal_accounts, employee_directory cache, leave_policy, notification
+# state. See db.py. Portable to any Postgres provider, not just Render's -
+# same fail-loudly-at-startup pattern as SESSION_SECRET_KEY, since a missing
+# DATABASE_URL means every restart silently loses real state (Zoho sessions,
+# claimed passwords, configured leave policy), not just an inconvenience.
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+
 # ── Ollama fallback Settings ──────────────────────────────────
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 LLM_MODEL       = os.getenv("LLM_MODEL", "llama3")
@@ -63,9 +72,21 @@ ZOHO_REDIRECT_URI      = os.getenv("ZOHO_REDIRECT_URI", "http://localhost:8000/a
 # AaaServer.profile.READ = basic profile (ZUID, email, name) via
 # /oauth/user/info. The ZOHOPEOPLE.* scopes (Phase 3) grant read access to
 # leave/employee/forms data via the People API — see mcp_server/.
+# ZOHOPEOPLE.leave.CREATE + ZOHOPEOPLE.attendance.CREATE (Phase 7) grant
+# write access for leave application/cancellation, approval, and attendance
+# regularization — exact scope names should be double-checked in the Zoho
+# API Console when this is enabled, they're this project's best-effort
+# reading of Zoho's documented scope naming, not yet confirmed against a
+# real org the way the READ scopes above were. Since
+# mcp_server/identity.py's get_access_token_for() prefers the admin
+# connection for every tool call, the admin Self Client
+# (docs/ZOHO_ADMIN_TOKEN_SETUP.md) needs re-authorizing with these scopes
+# too, not just this env var — and any already-signed-in employee sessions
+# need to sign in again for their own token to carry a newly added scope.
 ZOHO_SCOPES = os.getenv(
     "ZOHO_SCOPES",
-    "AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,ZOHOPEOPLE.forms.READ",
+    "AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,"
+    "ZOHOPEOPLE.forms.READ,ZOHOPEOPLE.leave.CREATE,ZOHOPEOPLE.attendance.CREATE",
 )
 # Zoho People's own API domain — same per-DC pattern as ZOHO_ACCOUNTS_BASE_URL
 # (people.zoho.com / .in / .eu / ...), but a genuinely different host, not

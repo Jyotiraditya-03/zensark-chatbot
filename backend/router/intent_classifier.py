@@ -66,6 +66,59 @@ TEAM_ROSTER_PATTERNS = [
     "who works in", "show me the team",
 ]
 
+ATTENDANCE_PATTERNS = [
+    "my attendance", "attendance record", "check-in history", "my check ins",
+    "my check-ins", "attendance history",
+]
+
+HOLIDAY_CALENDAR_PATTERNS = [
+    "holiday calendar", "company holidays", "list of holidays", "upcoming holidays",
+    "public holidays", "when is the next holiday",
+]
+
+MY_LEAVE_REQUESTS_PATTERNS = [
+    "leave request status", "is my leave approved", "did my leave get approved",
+    "my leave application", "status of my leave", "leave application status",
+    "has my leave been approved",
+]
+
+# Distinct phrasing from ORG_LEAVE_SUMMARY_PATTERNS above on purpose - both
+# are admin/HR-only "who's out" style questions, but the rule layer treats
+# >1 pattern-list hit on the same message as compound/unknown, so these
+# must not overlap with ORG_LEAVE_SUMMARY_PATTERNS' phrasing.
+ORG_LEAVE_CALENDAR_PATTERNS = [
+    "team calendar", "leave calendar", "who's out today", "who is out today",
+    "out of office calendar",
+]
+
+PENDING_APPROVALS_PATTERNS = [
+    "pending approvals", "leave requests to approve", "leave approval queue",
+    "requests awaiting approval", "leaves to approve",
+]
+
+HR_ANALYTICS_PATTERNS = [
+    "headcount", "hr analytics", "department breakdown", "leave trends",
+    "analytics dashboard",
+]
+
+# Phase 8: the one admin write action chat supports. These templated
+# phrasings are the free, zero-LLM-call common case; "approve Ada's leave
+# request" (name in the middle) isn't a fixed substring these can match -
+# that's caught by the LLM fallback below instead, same division of labor
+# as every other intent in this file.
+ADMIN_APPROVE_LEAVE_PATTERNS = [
+    "approve the leave", "approve this leave", "approve that leave",
+    "approve her leave", "approve his leave", "approve their leave",
+    "approve leave for", "approve the leave request", "approve this request",
+]
+
+ADMIN_REJECT_LEAVE_PATTERNS = [
+    "reject the leave", "reject this leave", "reject that leave",
+    "reject her leave", "reject his leave", "reject their leave",
+    "reject leave for", "reject the leave request", "reject this request",
+    "deny the leave request",
+]
+
 
 def _matches_phrase(q: str, patterns: List[str]) -> bool:
     return any(p in q for p in patterns)
@@ -83,6 +136,14 @@ def _classify_via_rules(question: str) -> Optional[IntentResult]:
             (IntentCategory.COMPANY_POLICY, POLICY_PATTERNS),
             (IntentCategory.ORG_LEAVE_SUMMARY, ORG_LEAVE_SUMMARY_PATTERNS),
             (IntentCategory.TEAM_ROSTER, TEAM_ROSTER_PATTERNS),
+            (IntentCategory.ATTENDANCE, ATTENDANCE_PATTERNS),
+            (IntentCategory.HOLIDAY_CALENDAR, HOLIDAY_CALENDAR_PATTERNS),
+            (IntentCategory.MY_LEAVE_REQUESTS, MY_LEAVE_REQUESTS_PATTERNS),
+            (IntentCategory.ORG_LEAVE_CALENDAR, ORG_LEAVE_CALENDAR_PATTERNS),
+            (IntentCategory.PENDING_APPROVALS, PENDING_APPROVALS_PATTERNS),
+            (IntentCategory.HR_ANALYTICS, HR_ANALYTICS_PATTERNS),
+            (IntentCategory.ADMIN_APPROVE_LEAVE, ADMIN_APPROVE_LEAVE_PATTERNS),
+            (IntentCategory.ADMIN_REJECT_LEAVE, ADMIN_REJECT_LEAVE_PATTERNS),
         )
         if _matches_phrase(q, patterns)
     ]
@@ -109,8 +170,14 @@ _CLASSIFIER_TEMPLATE = """You are an intent router for an internal enterprise as
 - reporting_manager: the user asking who THEIR OWN reporting manager is
 - attendance: the user asking about THEIR OWN attendance records
 - holiday_calendar: the user asking about the company holiday calendar
+- my_leave_requests: the user asking about the STATUS of a leave request/application they submitted (pending/approved/rejected) - not their balance, the request's status
 - org_leave_summary: an admin/HR question about WHO ON THE TEAM is on leave, or a leave summary across multiple employees (not just the user's own leave)
 - team_roster: an admin/HR question asking for a list of employees / team members / who works in a department
+- pending_approvals: an admin/HR question asking which leave requests are still awaiting approval
+- org_leave_calendar: an admin/HR question about a team/org leave calendar - who is out on a given day or date range
+- hr_analytics: an admin/HR question about headcount, department breakdowns, or org-wide leave trends
+- admin_approve_leave: an admin/HR instruction to APPROVE a specific employee's pending leave request (e.g. "approve Ada's leave request") - an instruction to act, not a question
+- admin_reject_leave: an admin/HR instruction to REJECT or deny a specific employee's pending leave request - an instruction to act, not a question
 - general_chat: greetings, small talk, thanks, or questions about the assistant itself
 - unknown: anything that does not clearly fit one of the above, or is unrelated to company knowledge or the user's own employee data
 

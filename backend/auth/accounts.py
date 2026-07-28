@@ -8,9 +8,10 @@
 # "claim your account" and tied to a Zoho-directory email (auth/directory.py)
 # so it can only be created for a real employee, not an arbitrary address.
 #
-# In-memory for this phase, matching every other store in this app
-# (sessions, Token Vault) - see their docstrings for the accepted-tradeoff
-# rationale. A restart means employees claim again, not a data loss.
+# Phase 8: backed by Postgres (db.py) - a restart no longer means every
+# employee has to claim their password again. Reads stay synchronous
+# against the in-memory cache (hydrated from the DB at startup); claim()
+# is async and writes through - see db.py's module docstring.
 # ============================================================
 
 import sys
@@ -23,6 +24,7 @@ from typing import Dict, Optional
 import bcrypt
 
 sys.path.append(str(Path(__file__).parent.parent))
+import db
 from config import INTERNAL_LOGIN_BCRYPT_ROUNDS
 
 MIN_PASSWORD_LENGTH = 10
@@ -44,11 +46,23 @@ class InternalAccountStore:
         self._by_email: Dict[str, InternalAccount] = {}
         self._lock = Lock()
 
+    async def hydrate(self) -> None:
+        """Loads every claimed account from Postgres into the in-memory
+        cache - called once from api.py's lifespan startup."""
+        rows = await db.fetch("SELECT email, password_hash, claimed_at FROM internal_accounts")
+        with self._lock:
+            for row in rows:
+                self._by_email[row["email"]] = InternalAccount(
+                    email=row["email"],
+                    password_hash=row["password_hash"].encode(),
+                    claimed_at=row["claimed_at"],
+                )
+
     def is_claimed(self, email: str) -> bool:
         with self._lock:
             return email.strip().lower() in self._by_email
 
-    def claim(self, email: str, password: str) -> None:
+    async def claim(self, email: str, password: str) -> None:
         """First-time setup: create this employee's chatbot-only password.
 
         Caller MUST already have verified `email` exists in the synced
@@ -62,13 +76,21 @@ class InternalAccountStore:
         with self._lock:
             if email in self._by_email:
                 raise AccountError("This account has already been claimed.")
-            self._by_email[email] = InternalAccount(
+            account = InternalAccount(
                 email=email,
                 password_hash=bcrypt.hashpw(
                     password.encode(), bcrypt.gensalt(rounds=INTERNAL_LOGIN_BCRYPT_ROUNDS)
                 ),
                 claimed_at=time.time(),
             )
+            self._by_email[email] = account
+
+        await db.execute(
+            "INSERT INTO internal_accounts (email, password_hash, claimed_at) VALUES ($1, $2, $3)",
+            account.email,
+            account.password_hash.decode(),
+            account.claimed_at,
+        )
 
     def verify(self, email: str, password: str) -> bool:
         with self._lock:

@@ -274,7 +274,7 @@ function EmailSignInForm({
   );
 }
 
-function SignInGate({ onSignIn }: { onSignIn: () => void }) {
+export function SignInGate({ onSignIn }: { onSignIn: () => void }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { internalLoginEnabled, loginInternal, claimInternal } = useAuth();
 

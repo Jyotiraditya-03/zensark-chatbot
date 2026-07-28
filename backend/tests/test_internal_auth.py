@@ -1,9 +1,11 @@
 # Integration tests against the real FastAPI app for the Phase 6 internal
 # (chatbot-only) login endpoints - claim, login, and the feature flag that
 # gates both. Directory/account state is monkeypatched so these don't need
-# a real Zoho connection.
+# a real Zoho connection or a real database.
+import pytest
 from fastapi.testclient import TestClient
 
+import auth.accounts as accounts_module
 import auth.router as auth_router_module
 from api import app
 from auth.directory import DirectoryEntry
@@ -15,6 +17,17 @@ def _entry() -> DirectoryEntry:
         department="Engineering", designation="Analyst", employment_status="Active",
         date_of_joining="01-Jan-2020", location="Remote", manager_name=None, manager_email=None,
     )
+
+
+@pytest.fixture(autouse=True)
+def _mock_accounts_db(monkeypatch):
+    """claim() now writes through to Postgres (Phase 8); these tests hit
+    the real `internal_accounts` singleton via TestClient, not a fresh
+    InternalAccountStore(), so the module-level db.execute is faked here."""
+    async def fake_execute(query, *args):
+        return "INSERT 0 1"
+
+    monkeypatch.setattr(accounts_module.db, "execute", fake_execute)
 
 
 def test_internal_login_routes_404_when_flag_disabled(monkeypatch):

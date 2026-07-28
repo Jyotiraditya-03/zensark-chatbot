@@ -67,5 +67,5 @@ async def get_access_token_for(user: CurrentUser) -> str:
     except oauth.ZohoOAuthError as exc:
         raise IdentityError(f"Could not refresh Zoho session: {exc}") from exc
 
-    token_vault.update_access_token(user.zuid, tokens.access_token, tokens.expires_in)
+    await token_vault.update_access_token(user.zuid, tokens.access_token, tokens.expires_in)
     return tokens.access_token
