@@ -12,9 +12,10 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).parent.parent))
 from auth import oauth
+from auth.admin_connection import AdminConnectionError, admin_connection
 from auth.dependencies import CurrentUser
 from auth.token_vault import token_vault
-from config import ZOHO_ACCOUNTS_BASE_URL
+from config import ZOHO_ACCOUNTS_BASE_URL, ZOHO_ADMIN_REFRESH_TOKEN
 
 
 class IdentityError(Exception):
@@ -22,7 +23,36 @@ class IdentityError(Exception):
 
 
 async def get_access_token_for(user: CurrentUser) -> str:
-    """Valid Zoho access token for this session's own employee, refreshing if needed."""
+    """Valid Zoho access token to act on this session's own employee data.
+
+    Prefers the org-wide admin connection whenever it's configured,
+    regardless of how the session authenticated - confirmed empirically
+    (2026-07) that a regular employee's own personal Zoho access token can
+    be rejected by Zoho People's Forms API (used by every MCP tool here)
+    even for a self-scoped search of their own record, apparently gated by
+    Zoho People's *internal* permission system rather than the OAuth
+    scopes actually granted. The admin connection doesn't have that
+    problem. This never widens what a caller can see: every call site
+    still filters to the caller's own email/erecno explicitly (see
+    mcp_server/tools.py and zoho_people_client.py) - only WHOSE credential
+    does the asking changes, never WHOSE data comes back.
+
+    Falls back to the employee's own per-user Token Vault token only if no
+    admin connection is configured at all (e.g. Phase 6 not set up yet) -
+    preserves the original Phase 2/3 behavior for deployments that never
+    opt into the admin connection.
+    """
+    if ZOHO_ADMIN_REFRESH_TOKEN:
+        try:
+            return await admin_connection.get_valid_access_token()
+        except AdminConnectionError as exc:
+            raise IdentityError(str(exc)) from exc
+
+    if user.auth_method == "internal":
+        raise IdentityError(
+            "Internal login requires the admin Zoho connection to be configured — please sign in again."
+        )
+
     token = token_vault.get_valid_access_token(user.zuid)
     if token:
         return token

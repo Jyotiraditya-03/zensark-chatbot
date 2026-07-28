@@ -34,3 +34,4 @@ httpx==0.27.0
 # Auth (Zoho OAuth 2.0 + session/token security)
 pyjwt==2.9.0
 cryptography==43.0.3
+bcrypt==4.2.1

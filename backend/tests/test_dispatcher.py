@@ -20,6 +20,7 @@ class FakeMemory:
 class FakeUser:
     zuid = "test-zuid"
     email = "test@example.com"
+    role = "employee"
 
 
 async def test_dispatch_general(monkeypatch):
@@ -96,6 +97,41 @@ async def test_dispatch_mcp_identity_error_never_leaks_internals(monkeypatch):
     assert result.error_type == "identity"
     assert "zoho" not in result.answer.lower()
     assert "sign in again" in result.answer.lower()
+
+
+async def test_dispatch_mcp_role_gated_tool_denies_non_admin_without_calling_call_tool(monkeypatch):
+    call_tool_invoked = {"value": False}
+
+    async def fake_call_tool(tool_name, user):
+        call_tool_invoked["value"] = True
+        return {"status": "ok", "result": {}}
+
+    monkeypatch.setattr(mcp_server_module, "call_tool", fake_call_tool)
+
+    target = RouteTarget(DestinationType.MCP_TOOL, tool_name="get_org_leave_summary", required_role="admin")
+    memory = FakeMemory()
+    result = await dispatch(target, FakeUser(), "who's on leave this week", memory)
+
+    assert call_tool_invoked["value"] is False, "role-gated tools must never be invoked for a non-matching role"
+    assert result.error_type == "forbidden"
+    assert memory.human == ["who's on leave this week"]
+    assert memory.ai == [result.answer]
+
+
+async def test_dispatch_mcp_role_gated_tool_allows_matching_role(monkeypatch):
+    async def fake_call_tool(tool_name, user):
+        return {"status": "ok", "result": {"roster": [{"name": "Ada", "email": "ada@x.com", "department": None, "designation": None}]}}
+
+    monkeypatch.setattr(mcp_server_module, "call_tool", fake_call_tool)
+
+    class AdminUser(FakeUser):
+        role = "admin"
+
+    target = RouteTarget(DestinationType.MCP_TOOL, tool_name="list_team_roster", required_role="admin")
+    result = await dispatch(target, AdminUser(), "list my team", FakeMemory())
+
+    assert result.error_type is None
+    assert "Ada" in result.answer
 
 
 async def test_dispatch_unavailable_intent_does_not_crash():

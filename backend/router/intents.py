@@ -22,6 +22,9 @@ class IntentCategory(str, Enum):
     REPORTING_MANAGER = "reporting_manager"
     ATTENDANCE = "attendance"
     HOLIDAY_CALENDAR = "holiday_calendar"
+    # Phase 6, admin/HR only - required_role gates these below.
+    ORG_LEAVE_SUMMARY = "org_leave_summary"
+    TEAM_ROSTER = "team_roster"
     UNKNOWN = "unknown"
 
 
@@ -60,6 +63,12 @@ _REGISTRY: Dict[IntentCategory, RouteTarget] = {
     # HR-shaped into UNKNOWN, while dispatch degrades gracefully.
     IntentCategory.ATTENDANCE: RouteTarget(DestinationType.UNAVAILABLE),
     IntentCategory.HOLIDAY_CALENDAR: RouteTarget(DestinationType.UNAVAILABLE),
+    IntentCategory.ORG_LEAVE_SUMMARY: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="get_org_leave_summary", required_role="admin"
+    ),
+    IntentCategory.TEAM_ROSTER: RouteTarget(
+        DestinationType.MCP_TOOL, tool_name="list_team_roster", required_role="admin"
+    ),
 }
 
 

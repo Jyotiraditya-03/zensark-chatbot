@@ -20,6 +20,10 @@ RULE_CASES = [
     ("What is the leave policy and how many leaves do I have?", IntentCategory.UNKNOWN, True),
     # A greeting stapled onto one real question is not compound.
     ("hi, what's the leave policy?", IntentCategory.COMPANY_POLICY, False),
+    ("Who's on leave this week?", IntentCategory.ORG_LEAVE_SUMMARY, False),
+    ("Can I get the team leave summary for July?", IntentCategory.ORG_LEAVE_SUMMARY, False),
+    ("Show me the team roster", IntentCategory.TEAM_ROSTER, False),
+    ("List of employees in Engineering", IntentCategory.TEAM_ROSTER, False),
 ]
 
 

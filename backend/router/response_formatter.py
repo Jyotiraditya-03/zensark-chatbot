@@ -47,10 +47,37 @@ def _format_reporting_manager(result: Dict[str, Any]) -> str:
     return f"Your reporting manager is {name} ({email})." if email else f"Your reporting manager is {name}."
 
 
+def _format_org_leave_summary(result: Dict[str, Any]) -> str:
+    employees = [e for e in result.get("employees", []) if e.get("balances")]
+    if not employees:
+        return "I couldn't find any leave records for the team."
+    lines = []
+    for emp in employees:
+        parts = [f"{b['leave_type']}: {b['balance']}" for b in emp["balances"] if b.get("balance") is not None]
+        if parts:
+            lines.append(f"- {emp['name']} — " + ", ".join(parts))
+    if not lines:
+        return "I couldn't find any leave records for the team."
+    return "Here is the team's current leave balance:\n" + "\n".join(lines)
+
+
+def _format_team_roster(result: Dict[str, Any]) -> str:
+    roster = result.get("roster", [])
+    if not roster:
+        return "I couldn't find any employees in the directory yet."
+    lines = [
+        f"- {r['name']} ({r['email']})" + (f" — {r['designation']}, {r['department']}" if r.get("designation") or r.get("department") else "")
+        for r in roster
+    ]
+    return f"Here is the team ({len(roster)} employee(s)):\n" + "\n".join(lines)
+
+
 _FORMATTERS: Dict[str, Callable[[Dict[str, Any]], str]] = {
     "get_leave_balance": _format_leave_balance,
     "get_employee_profile": _format_employee_profile,
     "get_reporting_manager": _format_reporting_manager,
+    "get_org_leave_summary": _format_org_leave_summary,
+    "list_team_roster": _format_team_roster,
 }
 
 
@@ -65,6 +92,10 @@ def format_mcp_error(error_type: str, error: str) -> str:
     if error_type == "identity":
         return "Please sign in again to access your employee data."
     return "I couldn't retrieve that information right now — please try again in a moment."
+
+
+def format_forbidden() -> str:
+    return "That information isn't available to your account."
 
 
 def format_unavailable() -> str:

@@ -1,25 +1,33 @@
 # ============================================================
 # auth/router.py - Login, callback, logout, current-user endpoints
 #
-#   GET  /auth/login     - redirect to Zoho for authentication
-#   GET  /auth/callback  - Zoho redirects back here with a code
-#   POST /auth/logout    - clear session + revoke stored Zoho tokens
-#   GET  /auth/me         - current session's identity (401 if signed out)
+#   GET  /auth/login              - redirect to Zoho for authentication
+#   GET  /auth/callback           - Zoho redirects back here with a code
+#   POST /auth/logout             - clear session + revoke stored Zoho tokens
+#   GET  /auth/me                 - current session's identity (401 if signed out)
+#   GET  /auth/config             - which login methods are enabled (Phase 6)
+#   POST /auth/internal/claim     - first-time chatbot-only password setup
+#   POST /auth/internal/login     - internal email+password login
+#   POST /auth/internal/sync-directory - admin-triggered directory resync
 # ============================================================
 
 import secrets
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from rich.console import Console
 
 sys.path.append(str(Path(__file__).parent.parent))
-from config import FRONTEND_URL
+from config import ENABLE_INTERNAL_LOGIN, FRONTEND_URL
 
 from . import oauth
-from .dependencies import CurrentUser, get_current_user
+from .accounts import AccountError, internal_accounts
+from .admin_connection import AdminConnectionError
+from .dependencies import CurrentUser, get_current_user, require_admin
+from .directory import employee_directory
 from .roles import resolve_role
 from .session import (
     clear_oauth_state_cookie,
@@ -118,3 +126,91 @@ async def logout(response: Response, user: CurrentUser = Depends(get_current_use
 @router.get("/me")
 async def me(user: CurrentUser = Depends(get_current_user)) -> dict:
     return {"email": user.email, "name": user.name, "role": user.role}
+
+
+# -- Internal (chatbot-only) login - Phase 6 -----------------------------
+
+@router.get("/config")
+async def auth_config() -> dict:
+    """Lets the frontend decide which login option(s) to show."""
+    return {"internal_login_enabled": ENABLE_INTERNAL_LOGIN}
+
+
+class ClaimRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+class InternalLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+def _require_internal_login_enabled() -> None:
+    if not ENABLE_INTERNAL_LOGIN:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found.")
+
+
+def _issue_internal_session(response: Response, email: str) -> dict:
+    entry = employee_directory.lookup(email)
+    if entry is None:
+        # Directory sync ran after claim/login validated the email but the
+        # entry has since disappeared (e.g. re-sync race, employee removed
+        # from Zoho) - fail closed rather than issue a session with no
+        # backing employee record.
+        raise HTTPException(status_code=502, detail="Could not resolve your employee record. Please try again.")
+
+    name = f"{entry.first_name or ''} {entry.last_name or ''}".strip() or entry.email
+    role = resolve_role(entry.email)
+    session_token = create_session_token(
+        zuid=entry.erecno, email=entry.email, name=name, role=role, auth_method="internal",
+    )
+    set_session_cookie(response, session_token)
+    console.print(f"[green][auth] Internal login OK: {entry.email} (role={role})[/green]")
+    return {"email": entry.email, "name": name, "role": role}
+
+
+@router.post("/internal/claim")
+async def internal_claim(body: ClaimRequest, response: Response) -> dict:
+    """First-time setup: create a chatbot-only password for a real,
+    directory-listed employee. Not their Zoho account password - see
+    config.ENABLE_INTERNAL_LOGIN's docstring for why."""
+    _require_internal_login_enabled()
+
+    email = body.email.strip().lower()
+    entry = employee_directory.lookup(email)
+    if entry is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This email isn't in the employee directory. Contact your admin if this seems wrong.",
+        )
+
+    try:
+        internal_accounts.claim(email, body.password)
+    except AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    return _issue_internal_session(response, email)
+
+
+@router.post("/internal/login")
+async def internal_login(body: InternalLoginRequest, response: Response) -> dict:
+    _require_internal_login_enabled()
+
+    email = body.email.strip().lower()
+    if not internal_accounts.verify(email, body.password):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
+
+    return _issue_internal_session(response, email)
+
+
+@router.post("/internal/sync-directory")
+async def internal_sync_directory(admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Admin-triggered resync (also runs automatically on a timer - see
+    api.py's lifespan) - useful right after the admin connection is first
+    configured, without waiting for the next scheduled sync."""
+    try:
+        count = await employee_directory.sync()
+    except AdminConnectionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return {"synced": count}

@@ -42,15 +42,19 @@ class SessionClaims:
     name: str
     role: str
     exp: int
+    auth_method: str = "zoho_oauth"
 
 
-def create_session_token(zuid: str, email: str, name: str, role: str) -> str:
+def create_session_token(
+    zuid: str, email: str, name: str, role: str, auth_method: str = "zoho_oauth"
+) -> str:
     now = int(time.time())
     payload = {
         "sub": zuid,
         "email": email,
         "name": name,
         "role": role,
+        "auth_method": auth_method,
         "iat": now,
         "exp": now + SESSION_TTL_MINUTES * 60,
     }
@@ -68,6 +72,9 @@ def decode_session_token(token: str) -> Optional[SessionClaims]:
         name=payload["name"],
         role=payload["role"],
         exp=payload["exp"],
+        # Backward-compatible with cookies issued before Phase 6 - they're
+        # all Zoho OAuth logins, and the field simply won't be present yet.
+        auth_method=payload.get("auth_method", "zoho_oauth"),
     )
 
 

@@ -64,3 +64,39 @@ def test_compound_and_unknown_and_unavailable_copy():
     assert "one thing at a time" in fmt.format_compound().lower()
     assert "not sure" in fmt.format_unknown().lower()
     assert "roadmap" in fmt.format_unavailable().lower()
+
+
+def test_format_org_leave_summary_with_data():
+    result = {"employees": [
+        {"name": "Ada Lovelace", "balances": [{"leave_type": "Casual", "balance": 5, "booked": 1}]},
+    ]}
+    text = fmt.format_mcp_result("get_org_leave_summary", result)
+    assert "Ada Lovelace" in text
+    assert "Casual: 5" in text
+
+
+def test_format_org_leave_summary_empty():
+    text = fmt.format_mcp_result("get_org_leave_summary", {"employees": []})
+    assert "couldn't find" in text.lower()
+
+
+def test_format_team_roster_with_data():
+    result = {"roster": [
+        {"name": "Ada Lovelace", "email": "ada@zensark.com", "department": "Engineering", "designation": "Analyst"},
+    ]}
+    text = fmt.format_mcp_result("list_team_roster", result)
+    assert "Ada Lovelace" in text
+    assert "ada@zensark.com" in text
+    assert "1 employee" in text
+
+
+def test_format_team_roster_empty():
+    text = fmt.format_mcp_result("list_team_roster", {"roster": []})
+    assert "couldn't find" in text.lower()
+
+
+def test_format_forbidden_never_leaks_internal_system_names():
+    text = fmt.format_forbidden()
+    lowered = text.lower()
+    for banned in ("pinecone", "mcp", "zoho", "vector search", "groq", "admin"):
+        assert banned not in lowered

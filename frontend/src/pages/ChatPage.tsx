@@ -20,7 +20,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { ChatMessage } from "@/components/ChatMessage";
 import { useAuth } from "@/hooks/use-auth";
 import { UserSidebar } from "@/components/UserSidebar";
-import { LogIn, LogOut } from "lucide-react";
+import { LogIn, LogOut, Mail, Lock, Eye, EyeOff } from "lucide-react";
 
 /* ── Floating particle field ─────────────────────────────────────────── */
 interface Particle {
@@ -159,8 +159,124 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   zoho_error: "Zoho couldn't complete sign-in right now. Please try again shortly.",
 };
 
+type CredentialMode = "login" | "claim";
+
+function EmailSignInForm({
+  internalLoginEnabled,
+  loginInternal,
+  claimInternal,
+}: {
+  internalLoginEnabled: boolean;
+  loginInternal: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  claimInternal: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+}) {
+  const [mode, setMode] = useState<CredentialMode>("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!internalLoginEnabled) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password || submitting) return;
+    setSubmitting(true);
+    setError(null);
+
+    const result = mode === "login"
+      ? await loginInternal(email.trim(), password)
+      : await claimInternal(email.trim(), password);
+
+    setSubmitting(false);
+    if (!result.ok) setError(result.error ?? "Something went wrong. Please try again.");
+    // On success the auth-me query invalidation (inside useAuth) flips
+    // isAuthenticated, which unmounts this form via the parent's redirect.
+  };
+
+  return (
+    <div className="mt-5 text-left">
+      <div className="flex items-center gap-3 mb-4">
+        <div className="h-px flex-1" style={{ background: "rgba(255,255,255,0.09)" }} />
+        <span className="text-[11px] text-muted-foreground uppercase tracking-wide">or</span>
+        <div className="h-px flex-1" style={{ background: "rgba(255,255,255,0.09)" }} />
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-2.5">
+        <div className="relative">
+          <Mail className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@zensark.com"
+            autoComplete="username"
+            className="w-full pl-9 pr-3 py-2.5 rounded-xl text-[13px] bg-transparent text-foreground placeholder:text-muted-foreground outline-none"
+            style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.09)" }}
+          />
+        </div>
+
+        <div className="relative">
+          <Lock className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type={showPassword ? "text" : "password"}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder={mode === "claim" ? "Create a password (10+ characters)" : "Password"}
+            autoComplete={mode === "claim" ? "new-password" : "current-password"}
+            className="w-full pl-9 pr-9 py-2.5 rounded-xl text-[13px] bg-transparent text-foreground placeholder:text-muted-foreground outline-none"
+            style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.09)" }}
+          />
+          <button
+            type="button"
+            onClick={() => setShowPassword((v) => !v)}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            tabIndex={-1}
+            aria-label={showPassword ? "Hide password" : "Show password"}
+          >
+            {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-lg"
+            style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}>
+            <AlertCircle className="w-3.5 h-3.5 text-destructive flex-shrink-0" />
+            <p className="text-[12px] text-destructive">{error}</p>
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={submitting || !email.trim() || !password}
+          className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold text-foreground transition-all duration-200 hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed"
+          style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)" }}
+        >
+          {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          {mode === "login" ? "Sign in with email" : "Create password & sign in"}
+        </button>
+      </form>
+
+      <button
+        type="button"
+        onClick={() => {
+          setMode((m) => (m === "login" ? "claim" : "login"));
+          setError(null);
+        }}
+        className="w-full text-center mt-3 text-[12px] text-muted-foreground hover:text-foreground transition-colors"
+      >
+        {mode === "login"
+          ? "First time here? Set up your password"
+          : "Already set up your password? Sign in"}
+      </button>
+    </div>
+  );
+}
+
 function SignInGate({ onSignIn }: { onSignIn: () => void }) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const { internalLoginEnabled, loginInternal, claimInternal } = useAuth();
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -217,6 +333,12 @@ function SignInGate({ onSignIn }: { onSignIn: () => void }) {
           <LogIn className="w-3.5 h-3.5" />
           Sign in with Zoho
         </button>
+
+        <EmailSignInForm
+          internalLoginEnabled={internalLoginEnabled}
+          loginInternal={loginInternal}
+          claimInternal={claimInternal}
+        />
       </motion.div>
     </div>
   );
@@ -244,6 +366,7 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLFormElement>(null);
 
   const {
     data: historyData,
@@ -290,6 +413,14 @@ export default function ChatPage() {
   // the actual reason focus is lost today. Re-enabling it doesn't restore
   // focus on its own, so this effect does that explicitly, exactly when
   // isPending flips true→false (not on mount, not while still pending).
+  //
+  // "Did the user intentionally focus something else" is checked against
+  // the whole composer (textarea + send/stop button), not just the
+  // textarea: clicking Send with the mouse leaves the Send/Stop button
+  // focused the whole time (React reuses that same <button> DOM node for
+  // both states, so it's never disabled or unmounted) - that's residual
+  // focus from sending, not the user clicking away, so it must still count
+  // as "safe to redirect focus."
   const wasPendingRef = useRef(false);
   useEffect(() => {
     const justFinished = wasPendingRef.current && !isPending;
@@ -297,8 +428,8 @@ export default function ChatPage() {
     if (!justFinished || !sessionId) return;
 
     const active = document.activeElement;
-    const userFocusedElsewhere =
-      active && active !== document.body && active !== textareaRef.current;
+    const insideComposer = !!composerRef.current?.contains(active);
+    const userFocusedElsewhere = !!active && active !== document.body && !insideComposer;
     const modalOpen = document.querySelector('[role="dialog"]') !== null;
     if (userFocusedElsewhere || modalOpen) return;
 
@@ -648,6 +779,7 @@ export default function ChatPage() {
           }}
         >
           <form
+            ref={composerRef}
             onSubmit={handleSubmit}
             className="max-w-3xl mx-auto flex items-end gap-3 rounded-2xl p-1.5 input-ring"
             style={{

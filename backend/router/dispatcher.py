@@ -56,6 +56,15 @@ async def dispatch(target: RouteTarget, user: CurrentUser, question: str, memory
         )
 
     if target.destination == DestinationType.MCP_TOOL:
+        if target.required_role and user.role != target.required_role:
+            # Registered but role-gated (e.g. an admin-only org report) -
+            # a plain employee asking is a normal, expected case, not an
+            # error - same "not something I can help with" tone as
+            # UNAVAILABLE, never a system-y "403 forbidden" message.
+            answer = fmt.format_forbidden()
+            record_turn(memory, question, answer)
+            return DispatchResult(answer=answer, error_type="forbidden")
+
         from mcp_server.server import call_tool
         outcome = await call_tool(target.tool_name, user)
         if outcome.get("status") == "ok":

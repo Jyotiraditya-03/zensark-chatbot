@@ -17,7 +17,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 from auth.dependencies import CurrentUser
 
 from .identity import IdentityError, get_access_token_for
-from .tools import TOOLS
+from .tools import TOOLS, ToolError
 from .zoho_people_client import ZohoPeopleError
 
 
@@ -36,8 +36,10 @@ async def call_tool(tool_name: str, user: CurrentUser) -> Dict[str, Any]:
         return {"status": "error", "error_type": "identity", "error": str(exc)}
 
     try:
-        result = await spec.handler(access_token, user.email)
+        result = await spec.handler(access_token, user)
     except ZohoPeopleError as exc:
         return {"status": "error", "error_type": "zoho_people", "error": str(exc)}
+    except ToolError as exc:
+        return {"status": "error", "error_type": "tool", "error": str(exc)}
 
     return {"status": "ok", "result": result}

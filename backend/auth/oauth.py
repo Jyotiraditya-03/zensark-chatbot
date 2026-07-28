@@ -104,18 +104,28 @@ async def exchange_code(code: str, accounts_base_url: Optional[str] = None) -> Z
 
 
 async def refresh_access_token(
-    refresh_token: str, accounts_base_url: Optional[str] = None
+    refresh_token: str,
+    accounts_base_url: Optional[str] = None,
+    client_id: Optional[str] = None,
+    client_secret: Optional[str] = None,
 ) -> ZohoTokenResponse:
     """Use a stored refresh_token to mint a new access_token.
 
     Zoho does not return a new refresh_token here — the original keeps
-    working until the employee revokes access in Zoho. Must hit the same
-    data center the refresh_token was issued from (see exchange_code).
+    working until revoked. Must hit the same data center the refresh_token
+    was issued from (see exchange_code).
+
+    client_id/client_secret default to this app's own Server-based
+    Application (ZOHO_CLIENT_ID/SECRET, used for employee login) - but a
+    refresh_token is only valid against the exact client that issued it,
+    so callers refreshing a token minted by a *different* registered app
+    (e.g. auth/admin_connection.py's Self Client) must pass that app's own
+    credentials explicitly, or Zoho rejects the refresh.
     """
     base_url = accounts_base_url or ZOHO_ACCOUNTS_BASE_URL
     params = {
-        "client_id": ZOHO_CLIENT_ID,
-        "client_secret": ZOHO_CLIENT_SECRET,
+        "client_id": client_id or ZOHO_CLIENT_ID,
+        "client_secret": client_secret or ZOHO_CLIENT_SECRET,
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
     }

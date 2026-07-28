@@ -43,7 +43,7 @@ from config import (
     DOCUMENTS_DIR, LLM_MODEL, EMBEDDING_MODEL,
     MAX_UPLOAD_FILES, MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS,
     USE_GROQ_API, GROQ_API_KEY, GROQ_MODEL,
-    FRONTEND_URL,
+    FRONTEND_URL, ENABLE_INTERNAL_LOGIN, DIRECTORY_SYNC_INTERVAL_MINUTES,
 )
 from rag_chain import get_rag_chain, ConversationMemory
 from retriever import get_vectorstore_stats, reload_vectorstore
@@ -78,15 +78,46 @@ def get_or_create_session(user: CurrentUser, session_id: str) -> ConversationMem
     return sessions[key]
 
 
+# -- Internal login: background directory resync ----------------
+_directory_sync_task: Optional[asyncio.Task] = None
+
+
+async def _directory_sync_loop() -> None:
+    """Keeps the employee directory (auth/directory.py) from going stale
+    without a redeploy - see its module docstring for why this exists
+    instead of a one-time startup sync."""
+    from auth.admin_connection import AdminConnectionError
+    from auth.directory import employee_directory
+
+    while True:
+        try:
+            await employee_directory.sync()
+        except AdminConnectionError as exc:
+            console.print(f"[yellow][directory] Sync skipped: {exc}[/yellow]")
+        except Exception as exc:
+            console.print(f"[red][directory] Sync failed: {exc}[/red]")
+        await asyncio.sleep(DIRECTORY_SYNC_INTERVAL_MINUTES * 60)
+
+
 # -- Startup / Shutdown ----------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _directory_sync_task
     console.print("[cyan]Starting Zensark AI Assistant API v2...[/cyan]")
     chain = get_rag_chain()
     chain.initialize()
+
+    if ENABLE_INTERNAL_LOGIN:
+        # Best-effort: don't block/crash startup if the admin connection
+        # isn't configured yet (see docs/ZOHO_ADMIN_TOKEN_SETUP.md) - the
+        # loop below keeps retrying on its own schedule.
+        _directory_sync_task = asyncio.create_task(_directory_sync_loop())
+
     console.print("[green][OK] API ready![/green]")
     yield
     console.print("[yellow]Shutting down...[/yellow]")
+    if _directory_sync_task is not None:
+        _directory_sync_task.cancel()
     from mcp_server.zoho_people_client import aclose_http_client
     await aclose_http_client()
 

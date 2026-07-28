@@ -56,6 +56,16 @@ EMPLOYEE_PROFILE_PATTERNS = [
 
 POLICY_PATTERNS = ["policy", "policies"]
 
+ORG_LEAVE_SUMMARY_PATTERNS = [
+    "who's on leave", "who is on leave", "team leave summary", "leave summary for",
+    "who's out this week", "who is out this week", "employees on leave",
+]
+
+TEAM_ROSTER_PATTERNS = [
+    "team roster", "list my team", "list of employees", "employee roster",
+    "who works in", "show me the team",
+]
+
 
 def _matches_phrase(q: str, patterns: List[str]) -> bool:
     return any(p in q for p in patterns)
@@ -71,6 +81,8 @@ def _classify_via_rules(question: str) -> Optional[IntentResult]:
             (IntentCategory.REPORTING_MANAGER, REPORTING_MANAGER_PATTERNS),
             (IntentCategory.EMPLOYEE_PROFILE, EMPLOYEE_PROFILE_PATTERNS),
             (IntentCategory.COMPANY_POLICY, POLICY_PATTERNS),
+            (IntentCategory.ORG_LEAVE_SUMMARY, ORG_LEAVE_SUMMARY_PATTERNS),
+            (IntentCategory.TEAM_ROSTER, TEAM_ROSTER_PATTERNS),
         )
         if _matches_phrase(q, patterns)
     ]
@@ -97,6 +109,8 @@ _CLASSIFIER_TEMPLATE = """You are an intent router for an internal enterprise as
 - reporting_manager: the user asking who THEIR OWN reporting manager is
 - attendance: the user asking about THEIR OWN attendance records
 - holiday_calendar: the user asking about the company holiday calendar
+- org_leave_summary: an admin/HR question about WHO ON THE TEAM is on leave, or a leave summary across multiple employees (not just the user's own leave)
+- team_roster: an admin/HR question asking for a list of employees / team members / who works in a department
 - general_chat: greetings, small talk, thanks, or questions about the assistant itself
 - unknown: anything that does not clearly fit one of the above, or is unrelated to company knowledge or the user's own employee data
 

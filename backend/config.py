@@ -100,6 +100,37 @@ ADMIN_EMAILS = {
 # redeploy - see router/chat_orchestrator.py.
 ENABLE_INTELLIGENT_ROUTING = os.getenv("ENABLE_INTELLIGENT_ROUTING", "true").lower() == "true"
 
+# ── Internal Login (Phase 6) ────────────────────────────────────
+# Employees can optionally sign in with a chatbot-only email/password
+# instead of the Zoho OAuth redirect - see auth/accounts.py. The password
+# is NEVER their real Zoho password (Zoho's OAuth API has no password
+# grant to validate that against); it's a separate credential the app
+# owns. Data still comes from real Zoho People via one privileged admin
+# connection - see auth/admin_connection.py and docs/ZOHO_ADMIN_TOKEN_SETUP.md.
+ENABLE_INTERNAL_LOGIN = os.getenv("ENABLE_INTERNAL_LOGIN", "false").lower() == "true"
+
+# One-time admin/self-client refresh token (see docs/ZOHO_ADMIN_TOKEN_SETUP.md).
+# Distinct from any individual employee's token - used only to sync the
+# employee directory and to serve internal-login sessions' MCP tool calls.
+ZOHO_ADMIN_REFRESH_TOKEN = os.getenv("ZOHO_ADMIN_REFRESH_TOKEN", "")
+# The Self Client is its OWN registered app in Zoho's API Console, with its
+# own client_id/secret - separate from ZOHO_CLIENT_ID/SECRET above (the
+# Server-based Application used for employee login). A refresh_token only
+# works against the exact client that issued it, so refreshing the admin
+# connection requires these, not the employee-login app's credentials.
+ZOHO_ADMIN_CLIENT_ID = os.getenv("ZOHO_ADMIN_CLIENT_ID", "")
+ZOHO_ADMIN_CLIENT_SECRET = os.getenv("ZOHO_ADMIN_CLIENT_SECRET", "")
+ZOHO_ADMIN_ACCOUNTS_BASE_URL = os.getenv("ZOHO_ADMIN_ACCOUNTS_BASE_URL", ZOHO_ACCOUNTS_BASE_URL)
+
+# bcrypt work factor for internal-login password hashes. 12 is bcrypt's
+# own recommended default as of 2024+ hardware - only raise if a security
+# review calls for it, since each +1 roughly doubles hashing time.
+INTERNAL_LOGIN_BCRYPT_ROUNDS = int(os.getenv("INTERNAL_LOGIN_BCRYPT_ROUNDS", "12"))
+
+# How often the employee directory re-syncs from Zoho People while the
+# process is running (in addition to the one-time sync at startup).
+DIRECTORY_SYNC_INTERVAL_MINUTES = int(os.getenv("DIRECTORY_SYNC_INTERVAL_MINUTES", "60"))
+
 # ── Upload Settings ───────────────────────────────────────────
 MAX_UPLOAD_FILES   = int(os.getenv("MAX_UPLOAD_FILES", "5"))
 MAX_FILE_SIZE_MB   = int(os.getenv("MAX_FILE_SIZE_MB", "20"))

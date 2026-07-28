@@ -31,6 +31,9 @@ class CurrentUser:
     email: str
     name: str
     role: str
+    # "zoho_oauth" (default, Phase 2) or "internal" (Phase 6) - decides
+    # which identity path mcp_server/identity.py uses to reach Zoho data.
+    auth_method: str = "zoho_oauth"
 
 
 async def get_current_user(request: Request, response: Response) -> CurrentUser:
@@ -47,10 +50,15 @@ async def get_current_user(request: Request, response: Response) -> CurrentUser:
 
     # Sliding renewal: an active employee shouldn't be logged out mid-task.
     if needs_renewal(claims):
-        new_token = create_session_token(claims.zuid, claims.email, claims.name, claims.role)
+        new_token = create_session_token(
+            claims.zuid, claims.email, claims.name, claims.role, claims.auth_method
+        )
         set_session_cookie(response, new_token)
 
-    return CurrentUser(zuid=claims.zuid, email=claims.email, name=claims.name, role=claims.role)
+    return CurrentUser(
+        zuid=claims.zuid, email=claims.email, name=claims.name, role=claims.role,
+        auth_method=claims.auth_method,
+    )
 
 
 async def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
