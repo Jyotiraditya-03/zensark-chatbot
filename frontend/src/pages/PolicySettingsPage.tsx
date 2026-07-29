@@ -167,7 +167,9 @@ function PolicyTable() {
             <TableCell>{p.annual_entitlement}/year</TableCell>
             <TableCell className="capitalize">{p.accrual_frequency} (day {p.accrual_anchor_day})</TableCell>
             <TableCell>
-              +{p.projection.accrual_amount} on {p.projection.next_accrual_date} ({p.projection.days_until}d)
+              {p.projection
+                ? `+${p.projection.accrual_amount} on ${p.projection.next_accrual_date} (${p.projection.days_until}d)`
+                : "—"}
             </TableCell>
             <TableCell className="text-right">
               <Button

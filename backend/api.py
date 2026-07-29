@@ -43,6 +43,7 @@ from config import (
     DOCUMENTS_DIR, LLM_MODEL, EMBEDDING_MODEL,
     MAX_UPLOAD_FILES, MAX_FILE_SIZE_MB, ALLOWED_EXTENSIONS,
     USE_GROQ_API, GROQ_API_KEY, GROQ_MODEL,
+    USE_CEREBRAS_API, CEREBRAS_API_KEY, CEREBRAS_MODEL,
     FRONTEND_URL, DIRECTORY_SYNC_INTERVAL_MINUTES,
 )
 from rag_chain import get_rag_chain, ConversationMemory
@@ -239,7 +240,19 @@ class UploadDocumentsResponse(BaseModel):
 @app.get("/status", response_model=StatusResponse, tags=["Health"])
 async def get_status():
     vs_stats = get_vectorstore_stats()
-    active_llm = GROQ_MODEL if (USE_GROQ_API and GROQ_API_KEY) else LLM_MODEL
+    # Same provider priority as rag_chain.get_llm(): Cerebras, then Groq,
+    # then the Ollama fallback (LLM_MODEL) - this used to only check Groq
+    # vs. Ollama, so it kept reporting the old model name after Cerebras
+    # was added as an alternate provider (a real reported bug: the UI's
+    # System Status panel showed "llama-3.3-70b-versatile" while the
+    # backend logs confirmed Cerebras's gpt-oss-120b was what actually
+    # answered every message).
+    if USE_CEREBRAS_API and CEREBRAS_API_KEY:
+        active_llm = CEREBRAS_MODEL
+    elif USE_GROQ_API and GROQ_API_KEY:
+        active_llm = GROQ_MODEL
+    else:
+        active_llm = LLM_MODEL
     return StatusResponse(
         status="ready" if vs_stats["status"] == "ready" else "degraded",
         llm_model=active_llm,
@@ -393,13 +406,51 @@ async def upload_documents(
 
 # -- Chat (non-streaming) --------------------------------------
 
+def _safe_chat_error_message(raw_err: str, is_admin: bool = False) -> str:
+    """Classifies an uncaught exception from the chat agent into a safe,
+    generic client-facing message - never the raw text itself. Anything
+    that reaches this point already escaped mcp_server/server.py's own
+    sanitization boundary (a normal tool failure comes back as a clean
+    {"error": ...} tool result the agent handles itself and never raises),
+    so this is a genuinely unexpected crash - log the real text server-side
+    (the caller already does), never repeat it to the client. Deliberately
+    narrower than this used to be: a blanket "invalid" substring match would
+    misclassify an unrelated error (e.g. Zoho's "Invalid OAuth Scope") as a
+    bad Groq API key, pointing whoever reads it at the wrong fix entirely.
+
+    is_admin gets a more actionable message for the "api key" case - telling
+    a plain employee to "contact your administrator" is fine, but is
+    actively confusing for a single self-hosting admin who has no one else
+    to contact (a real report: "but I _AM_ the admin").
+
+    Confirmed live (2026-07-29): Groq's free tier is a rolling PER-DAY token
+    quota (not a short per-minute rate limit), and its own 429 error text
+    says "tokens per day (TPD)" - "please wait a moment" would be actively
+    misleading here (Groq itself reported a ~50 minute reset), so that case
+    is distinguished from a genuine short-lived rate limit."""
+    lowered = raw_err.lower()
+    if "429" in raw_err or "quota" in lowered or "rate" in lowered:
+        if "per day" in lowered or "tpd" in lowered:
+            return "The AI service's daily usage limit has been reached. It resets on a rolling daily basis - please try again later."
+        return "Rate limit hit - please wait a moment and try again."
+    if "api key" in lowered:
+        if is_admin:
+            return "The AI service's API key looks invalid or expired - check GROQ_API_KEY in the backend's environment configuration."
+        return "The AI service isn't configured correctly. Please contact your administrator."
+    return "Something went wrong while processing that - please try again."
+
+
 @app.post("/chat", response_model=ChatResponse, tags=["Chat"])
 async def chat(request: ChatRequest, user: CurrentUser = Depends(get_current_user)):
     if not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty")
 
     memory = get_or_create_session(user, request.session_id)
-    result = await handle_chat_request(user, request.question, memory)
+    try:
+        result = await handle_chat_request(user, request.question, memory)
+    except Exception as exc:
+        console.print(f"[red]Chat error: {exc}[/red]")
+        raise HTTPException(status_code=502, detail=_safe_chat_error_message(str(exc), is_admin=user.role == "admin"))
     sources = [SourceInfo(**s) for s in result.sources]
 
     return ChatResponse(
@@ -435,15 +486,9 @@ async def chat_stream(request: ChatRequest, user: CurrentUser = Depends(get_curr
             try:
                 result = await handle_chat_request(user, request.question, memory)
             except Exception as e:
-                err = str(e)
-                clean_err = "".join(c if ord(c) < 128 else " " for c in err)
+                clean_err = "".join(c if ord(c) < 128 else " " for c in str(e))
                 console.print(f"[red]LLM error in stream: {clean_err}[/red]")
-                if "429" in clean_err or "quota" in clean_err.lower() or "rate" in clean_err.lower():
-                    yield f"data: {json.dumps({'error': 'Rate limit hit. Please wait and try again.'})}\n\n"
-                elif "api key" in clean_err.lower() or "invalid" in clean_err.lower():
-                    yield f"data: {json.dumps({'error': 'Invalid API key. Check your .env file.'})}\n\n"
-                else:
-                    yield f"data: {json.dumps({'error': clean_err})}\n\n"
+                yield f"data: {json.dumps({'error': _safe_chat_error_message(clean_err, is_admin=user.role == 'admin')})}\n\n"
                 return
 
             full_answer = result.answer
@@ -458,10 +503,9 @@ async def chat_stream(request: ChatRequest, user: CurrentUser = Depends(get_curr
             yield f"data: {json.dumps({'done': True, 'retrieved_chunks': result.retrieved_chunks})}\n\n"
 
         except Exception as e:
-            err_msg = str(e)
-            clean_err = "".join(c if ord(c) < 128 else " " for c in err_msg)
+            clean_err = "".join(c if ord(c) < 128 else " " for c in str(e))
             console.print(f"[red]Stream error: {clean_err}[/red]")
-            yield f"data: {json.dumps({'error': clean_err})}\n\n"
+            yield f"data: {json.dumps({'error': _safe_chat_error_message(clean_err, is_admin=user.role == 'admin')})}\n\n"
 
     return StreamingResponse(
         generate(),

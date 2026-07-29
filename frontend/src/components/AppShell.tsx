@@ -11,6 +11,7 @@ import {
   Settings,
   UserCircle,
   ScrollText,
+  Plug,
   Menu,
   X,
   LogOut,
@@ -26,6 +27,9 @@ interface NavItem {
   label: string;
   icon: ComponentType<{ className?: string }>;
   adminOnly?: boolean;
+  // Admin OR a direct manager with reports of their own - broader than
+  // adminOnly, used only by Approvals (see useAuth's isApprover).
+  approverOnly?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -36,10 +40,11 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/directory", label: "Directory", icon: Users },
   { href: "/attendance", label: "Attendance", icon: Clock },
   { href: "/profile", label: "Profile", icon: UserCircle },
-  { href: "/admin/approvals", label: "Approvals", icon: ClipboardCheck, adminOnly: true },
+  { href: "/admin/approvals", label: "Approvals", icon: ClipboardCheck, approverOnly: true },
   { href: "/admin/analytics", label: "Analytics", icon: BarChart3, adminOnly: true },
   { href: "/admin/policy", label: "Policy Settings", icon: Settings, adminOnly: true },
   { href: "/admin/audit-log", label: "Audit Log", icon: ScrollText, adminOnly: true },
+  { href: "/admin/zoho-health", label: "Zoho Health", icon: Plug, adminOnly: true },
 ];
 
 // Persistent nav rail for every HR-portal page (Dashboard, Leave, Calendar,
@@ -51,7 +56,7 @@ const NAV_ITEMS: NavItem[] = [
 // was, just gains an entry in this rail so it's reachable from every other
 // page too.
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, isAuthenticated, isAdmin, isLoading, login, logout } = useAuth();
+  const { user, isAuthenticated, isAdmin, isApprover, isLoading, login, logout } = useAuth();
   const [location] = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -67,7 +72,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     return <SignInGate onSignIn={login} />;
   }
 
-  const items = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+  const items = NAV_ITEMS.filter((item) => {
+    if (item.approverOnly) return isApprover;
+    if (item.adminOnly) return isAdmin;
+    return true;
+  });
 
   const nav = (
     <nav className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5 custom-scrollbar">

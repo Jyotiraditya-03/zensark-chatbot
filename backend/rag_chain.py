@@ -36,6 +36,9 @@ from config import (
     GROQ_API_KEY,
     GROQ_MODEL,
     USE_GROQ_API,
+    CEREBRAS_API_KEY,
+    CEREBRAS_MODEL,
+    USE_CEREBRAS_API,
 )
 from retriever import get_retriever, format_retrieved_docs
 
@@ -43,9 +46,13 @@ console = Console()
 
 
 # -- General-chat detection (module-level; shared with router/) -----
-# Lives here rather than as a class method so router/intent_classifier.py's
-# rule layer can reuse the exact same pattern list as a single source of
-# truth, instead of maintaining a second, possibly-diverging copy.
+# The real agent (router/chat_orchestrator.py's _run_agent) doesn't consult
+# this at all - the LLM itself decides when to call the search_company_documents
+# tool vs. answering directly, via its own system prompt. This rule-based
+# check only still matters for two rollback paths that bypass the agent
+# entirely: chat_orchestrator.py's _legacy_handle (ENABLE_INTELLIGENT_ROUTING=
+# false) and this file's own route_question, used only by the standalone
+# CLI tool at the bottom of this file.
 GENERAL_PATTERNS = {
     "greetings": ["hi", "hello", "hey", "howdy", "good morning", "good afternoon", "good evening"],
     "wellbeing": ["how are you", "how r you", "what's up", "whats up"],
@@ -155,6 +162,37 @@ class ConversationMemory:
 
 
 def get_llm():
+    # -- Cerebras ------------------------------------------------
+    # Checked first, ahead of Groq - not a replacement for it, an
+    # alternate provider with the same env-flag shape (USE_*_API + *_API_KEY)
+    # so switching between them is a .env change, never a code change.
+    # ChatCerebras (langchain_cerebras) is a thin BaseChatOpenAI subclass -
+    # Cerebras's API is OpenAI-compatible - so any API-level failure here
+    # raises openai.* exceptions, not groq.* ones. The malformed-tool-call
+    # retry in router/chat_orchestrator.py is Groq-specific (a real,
+    # confirmed Groq failure mode - see its own docstring); it's deliberately
+    # NOT extended to guess at an equivalent Cerebras/gpt-oss failure shape
+    # with no confirmed evidence one exists. A Cerebras-side error still
+    # can't crash a chat turn - it just falls through to _run_agent's
+    # generic exception handling and api.py's sanitized error response
+    # instead of getting Groq's specific lower-temperature retry.
+    if USE_CEREBRAS_API and CEREBRAS_API_KEY:
+        try:
+            from langchain_cerebras import ChatCerebras
+            console.print(f"[cyan]Using Cerebras API -> {CEREBRAS_MODEL}[/cyan]")
+            llm = ChatCerebras(
+                model=CEREBRAS_MODEL,
+                api_key=CEREBRAS_API_KEY,
+                temperature=LLM_TEMPERATURE,
+                max_tokens=LLM_MAX_TOKENS,
+            )
+            console.print(f"[green][OK] Cerebras ready -> {CEREBRAS_MODEL}[/green]")
+            return llm
+        except ImportError:
+            console.print("[red][ERR] Run: pip install langchain-cerebras[/red]")
+        except Exception as e:
+            console.print(f"[red][ERR] Cerebras failed: {e}[/red]")
+
     # -- Groq --------------------------------------------------
     if USE_GROQ_API and GROQ_API_KEY:
         try:
@@ -255,7 +293,7 @@ class RAGChain:
                 sources.append(source_info)
         return sources
 
-    # -- Answer generation (called directly by router/dispatcher.py) ----
+    # -- Answer generation (called by chat_orchestrator.py's _legacy_handle) --
     def answer_general(self, question: str, memory: ConversationMemory) -> RAGResponse:
         """Small talk / identity questions - no retrieval, lighter prompt."""
         if not self._initialized:
@@ -326,9 +364,10 @@ class RAGChain:
         """
         Legacy 2-way router (general vs RAG) - kept only for the standalone
         CLI tool at the bottom of this file (`python rag_chain.py`).
-        api.py does NOT call this; its real routing lives in
-        router/intent_classifier.py + router/routing_engine.py, which also
-        distinguish employee-personal-data questions (routed to MCP).
+        api.py does NOT call this; its real routing is router/chat_orchestrator.py's
+        _run_agent, a real tool-calling agent that also handles employee-
+        personal-data questions and writes (via mcp_server/tools.py), not
+        just the general-vs-document split this method makes.
         """
         if not self._initialized:
             self.initialize()

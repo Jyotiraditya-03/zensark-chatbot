@@ -95,7 +95,10 @@ export function useClearHistory() {
         method: "POST",
         credentials: "include",
       });
-      if (!res.ok) throw new Error("Failed to clear history");
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || "Failed to clear history");
+      }
       return res.json();
     },
     onSuccess: (_, sessionId) => {
@@ -142,32 +145,50 @@ export function useStreamChat() {
         signal,
       });
 
-      if (!res.ok) throw new Error("Stream failed");
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.detail || "Failed to start the response stream.");
+      }
 
       const reader = res.body!.getReader();
       const decoder = new TextDecoder();
       let sources: SourceInfo[] = [];
       let retrieved_chunks = 0;
       let fullAnswer = ""; // ← collect every token here
+      let buffer = ""; // carries a line split across two chunk reads
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
-        const lines = decoder.decode(value).split("\n");
+        // { stream: true } keeps a multi-byte UTF-8 character split across
+        // chunk boundaries in the decoder's own internal buffer instead of
+        // emitting a replacement character - without it, a token ending
+        // mid-character would corrupt the next JSON.parse.
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? ""; // last entry may be an incomplete line - hold it for the next chunk
+
         for (const line of lines) {
           if (!line.startsWith("data: ")) continue;
-          const data = JSON.parse(line.slice(6));
+          let data: unknown;
+          try {
+            data = JSON.parse(line.slice(6));
+          } catch {
+            continue; // a malformed event shouldn't crash an otherwise-fine stream
+          }
+          if (!data || typeof data !== "object") continue;
+          const event = data as { token?: string; done?: boolean; sources?: SourceInfo[]; retrieved_chunks?: number; error?: string };
 
-          if (data.token) {
-            fullAnswer += data.token; // ← accumulate
-            onToken(data.token);
+          if (event.token) {
+            fullAnswer += event.token; // ← accumulate
+            onToken(event.token);
           }
-          if (data.done) {
-            sources = data.sources ?? [];
-            retrieved_chunks = data.retrieved_chunks ?? 0;
+          if (event.done) {
+            sources = event.sources ?? [];
+            retrieved_chunks = event.retrieved_chunks ?? 0;
           }
-          if (data.error) throw new Error(data.error);
+          if (event.error) throw new Error(event.error);
         }
       }
 

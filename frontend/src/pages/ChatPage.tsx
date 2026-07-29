@@ -21,6 +21,7 @@ import { ChatMessage } from "@/components/ChatMessage";
 import { useAuth } from "@/hooks/use-auth";
 import { UserSidebar } from "@/components/UserSidebar";
 import { LogIn, LogOut, Mail, Lock, Eye, EyeOff } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
 
 /* ── Floating particle field ─────────────────────────────────────────── */
 interface Particle {
@@ -240,8 +241,7 @@ function EmailSignInForm({
         </div>
 
         {error && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-lg"
-            style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}>
+          <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-destructive/8 border border-destructive/20">
             <AlertCircle className="w-3.5 h-3.5 text-destructive flex-shrink-0" />
             <p className="text-[12px] text-destructive">{error}</p>
           </div>
@@ -315,8 +315,7 @@ export function SignInGate({ onSignIn }: { onSignIn: () => void }) {
         </p>
 
         {errorMsg && (
-          <div className="mb-4 flex items-center gap-2 px-3 py-2 rounded-lg text-left"
-            style={{ background: "rgba(239,68,68,0.08)", border: "1px solid rgba(239,68,68,0.2)" }}>
+          <div className="mb-4 flex items-center gap-2 px-3 py-2 rounded-lg text-left bg-destructive/8 border border-destructive/20">
             <AlertCircle className="w-3.5 h-3.5 text-destructive flex-shrink-0" />
             <p className="text-[12px] text-destructive">{errorMsg}</p>
           </div>
@@ -346,6 +345,7 @@ export function SignInGate({ onSignIn }: { onSignIn: () => void }) {
 
 /* ── Main page ───────────────────────────────────────────────────────── */
 export default function ChatPage() {
+  const { toast } = useToast();
   const {
     user,
     isAuthenticated,
@@ -358,6 +358,7 @@ export default function ChatPage() {
     sessionId,
     sessions,
     isInitializing,
+    initError,
     createNewSession,
     switchSession,
     deleteSession,
@@ -494,6 +495,11 @@ export default function ChatPage() {
       setOptimisticMessages([]);
       setStreamingContent("");
       setInput(q);
+      toast({
+        title: "Couldn't send that message",
+        description: err instanceof Error ? err.message : "Please try again.",
+        variant: "destructive",
+      });
     }
   };
 
@@ -650,17 +656,11 @@ export default function ChatPage() {
             {/* Error state */}
             {!isLoading && isError && (
               <div className="h-64 flex flex-col items-center justify-center gap-4">
-                <div
-                  className="w-12 h-12 rounded-2xl flex items-center justify-center"
-                  style={{
-                    background: "rgba(239,68,68,0.1)",
-                    border: "1px solid rgba(239,68,68,0.2)",
-                  }}
-                >
+                <div className="w-12 h-12 rounded-2xl flex items-center justify-center bg-destructive/8 border border-destructive/20">
                   <AlertCircle className="w-6 h-6 text-destructive" />
                 </div>
                 <p className="text-sm font-medium text-destructive">
-                  Could not load conversation
+                  Couldn't load this conversation right now.
                 </p>
                 <button
                   onClick={() => refetch()}
@@ -778,6 +778,21 @@ export default function ChatPage() {
             borderTop: "1px solid rgba(255,255,255,0.07)",
           }}
         >
+          {!sessionId && !isInitializing && initError && (
+            <div className="max-w-3xl mx-auto mb-3 flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-destructive/8 border border-destructive/20">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-3.5 h-3.5 text-destructive flex-shrink-0" />
+                <p className="text-[12px] text-destructive">{initError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => createNewSession()}
+                className="text-xs px-3 py-1 rounded-lg border border-border/50 text-muted-foreground hover:text-foreground hover:border-primary/40 transition-all flex-shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           <form
             ref={composerRef}
             onSubmit={handleSubmit}

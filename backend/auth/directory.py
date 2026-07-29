@@ -151,6 +151,18 @@ class EmployeeDirectory:
         with self._lock:
             return dict(self._by_email)
 
+    def direct_reports(self, manager_email: str) -> list:
+        """Every synced employee whose manager_email (Zoho's Reporting_To.MailID,
+        see manager_fields() above) matches this email - the live, org-chart-
+        derived alternative to the static ADMIN_EMAILS allowlist (auth/roles.py)
+        for "who may act on this person's leave requests"."""
+        manager_email = manager_email.strip().lower()
+        with self._lock:
+            return [e for e in self._by_email.values() if (e.manager_email or "").strip().lower() == manager_email]
+
+    def is_manager(self, email: str) -> bool:
+        return len(self.direct_reports(email)) > 0
+
     def is_synced(self) -> bool:
         with self._lock:
             return self._last_synced_at is not None

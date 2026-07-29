@@ -67,3 +67,13 @@ services:
         value: "true"
       - key: ENABLE_INTERNAL_LOGIN
         value: "false"
+      # This org's Zoho account is on the .in data center (not the code's
+      # .com default) - a Blueprint-provisioned service that never sets
+      # these would silently call the wrong Zoho region and every People
+      # API call would fail. Change these three if the org ever moves DCs.
+      - key: ZOHO_ACCOUNTS_BASE_URL
+        value: "https://accounts.zoho.in"
+      - key: ZOHO_PEOPLE_BASE_URL
+        value: "https://people.zoho.in"
+      - key: ZOHO_ADMIN_ACCOUNTS_BASE_URL
+        value: "https://accounts.zoho.in"

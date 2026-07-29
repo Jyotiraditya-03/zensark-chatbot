@@ -71,6 +71,9 @@ def test_claim_then_login_succeeds_and_sets_session_cookie(monkeypatch):
         me_resp = client.get("/auth/me")
         assert me_resp.status_code == 200
         assert me_resp.json()["email"] == "ada@zensark.com"
+        # can_approve (Phase 9): admin OR a manager with reports - this
+        # employee is neither, and the synced directory is empty in tests.
+        assert me_resp.json()["can_approve"] is False
 
 
 def test_claiming_twice_fails(monkeypatch):

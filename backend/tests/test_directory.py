@@ -136,3 +136,33 @@ async def test_hydrate_with_no_rows_leaves_directory_unsynced(monkeypatch):
     d = EmployeeDirectory()
     await d.hydrate()
     assert d.is_synced() is False
+
+
+async def test_direct_reports_and_is_manager(monkeypatch):
+    _mock_db(monkeypatch)
+
+    async def fake_get_valid_access_token():
+        return "fake-admin-token"
+
+    bob_record = {
+        "_erecno": "456", "EmployeeID": "EMP002", "FirstName": "Bob", "LastName": "Jones",
+        "EmailID": "bob@zensark.com", "Department": "Sales", "Designation": "Rep",
+        "Employeestatus": "Active", "Dateofjoining": "01-Jan-2021", "LocationName": "Remote",
+        "Reporting_To": "Someone Else", "Reporting_To.MailID": "other@zensark.com",
+    }
+
+    async def fake_get_all_employee_records(access_token):
+        return [_RAW_RECORD, bob_record]
+
+    monkeypatch.setattr(directory_module.admin_connection, "get_valid_access_token", fake_get_valid_access_token)
+    monkeypatch.setattr(directory_module, "get_all_employee_records", fake_get_all_employee_records)
+
+    d = EmployeeDirectory()
+    await d.sync()
+
+    reports = d.direct_reports("grace@zensark.com")
+    assert [e.email for e in reports] == ["ada@zensark.com"]
+    assert d.is_manager("grace@zensark.com") is True
+    assert d.is_manager("other@zensark.com") is True
+    assert d.is_manager("nobody@zensark.com") is False
+    assert d.direct_reports("nobody@zensark.com") == []

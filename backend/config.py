@@ -36,6 +36,17 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_MODEL   = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 USE_GROQ_API = os.getenv("USE_GROQ_API", "false").lower() == "true"
 
+# ── Cerebras API Settings ─────────────────────────────────────
+# Checked before Groq in rag_chain.get_llm() - added as a same-shaped
+# alternate provider (not a replacement) so switching back is just an env
+# change, no code change, the same reason Groq sits alongside the Ollama
+# fallback below. gpt-oss-120b is OpenAI's own open-weight model, served at
+# high speed by Cerebras - ChatCerebras is a thin BaseChatOpenAI subclass
+# (see rag_chain.py's get_llm() for what that implies about error types).
+CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "")
+CEREBRAS_MODEL   = os.getenv("CEREBRAS_MODEL", "gpt-oss-120b")
+USE_CEREBRAS_API = os.getenv("USE_CEREBRAS_API", "false").lower() == "true"
+
 # ── Embedding Settings ──────────────────────────────────────────
 # Hosted by Pinecone (Inference API) — no local model download needed.
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "llama-text-embed-v2")
@@ -72,21 +83,28 @@ ZOHO_REDIRECT_URI      = os.getenv("ZOHO_REDIRECT_URI", "http://localhost:8000/a
 # AaaServer.profile.READ = basic profile (ZUID, email, name) via
 # /oauth/user/info. The ZOHOPEOPLE.* scopes (Phase 3) grant read access to
 # leave/employee/forms data via the People API — see mcp_server/.
-# ZOHOPEOPLE.leave.CREATE + ZOHOPEOPLE.attendance.CREATE (Phase 7) grant
-# write access for leave application/cancellation, approval, and attendance
-# regularization — exact scope names should be double-checked in the Zoho
-# API Console when this is enabled, they're this project's best-effort
-# reading of Zoho's documented scope naming, not yet confirmed against a
-# real org the way the READ scopes above were. Since
-# mcp_server/identity.py's get_access_token_for() prefers the admin
-# connection for every tool call, the admin Self Client
-# (docs/ZOHO_ADMIN_TOKEN_SETUP.md) needs re-authorizing with these scopes
-# too, not just this env var — and any already-signed-in employee sessions
-# need to sign in again for their own token to carry a newly added scope.
+# ZOHOPEOPLE.leave.CREATE + ZOHOPEOPLE.attendance.CREATE (Phase 7) and
+# ZOHOPEOPLE.forms.UPDATE (Phase 8, for update_employee_profile) grant
+# write access for leave application/cancellation/approval, attendance
+# regularization, and profile edits — exact scope names should be
+# double-checked in the Zoho API Console when this is enabled, they're
+# this project's best-effort reading of Zoho's documented scope naming,
+# not yet confirmed against a real org the way the READ scopes above were.
+# CONFIRMED (2026-07, against a real org) that simply listing a scope here
+# is NOT enough on its own: this constant only feeds the *employee* OAuth
+# login redirect (auth/oauth.py). Since mcp_server/identity.py's
+# get_access_token_for() prefers the admin connection for every tool call,
+# the admin Self Client's refresh token is what actually needs these
+# scopes, and a refresh token's granted scopes are fixed at issuance —
+# widening this list here does nothing until the admin Self Client is
+# RE-AUTHORIZED and a NEW refresh token generated (see the Troubleshooting
+# section in docs/ZOHO_ADMIN_TOKEN_SETUP.md, written after this exact gap
+# caused every write to fail with Zoho error 7218 "Invalid OAuth Scope").
 ZOHO_SCOPES = os.getenv(
     "ZOHO_SCOPES",
     "AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,"
-    "ZOHOPEOPLE.forms.READ,ZOHOPEOPLE.leave.CREATE,ZOHOPEOPLE.attendance.CREATE",
+    "ZOHOPEOPLE.forms.READ,ZOHOPEOPLE.leave.CREATE,ZOHOPEOPLE.attendance.CREATE,"
+    "ZOHOPEOPLE.forms.UPDATE",
 )
 # Zoho People's own API domain — same per-DC pattern as ZOHO_ACCOUNTS_BASE_URL
 # (people.zoho.com / .in / .eu / ...), but a genuinely different host, not
@@ -193,3 +211,40 @@ Chat History:
 User: {question}
 
 Response:"""
+
+# ── Agent Prompt (Phase 10) ────────────────────────────────────
+# Used only when ENABLE_INTELLIGENT_ROUTING=true (the normal path) - see
+# router/chat_orchestrator.py. Replaces the old rule-based classifier +
+# fixed-template-reply design: the LLM itself decides which tool(s) to
+# call from real natural-language understanding, and composes the final
+# reply from the tool results directly - a deliberate tradeoff (real
+# employee data now reaches this model) made explicitly for this feature,
+# not a silent default.
+AGENT_SYSTEM_PROMPT = """You are Zensark AI, an intelligent HR assistant built by Zensark for internal employee use.
+
+You are speaking with {user_name} ({user_email}), whose account role is {user_role}{approver_note}. Today's date is {today}.
+
+GROUNDING & HONESTY
+1. Use the tools available to you to answer questions about the employee's own leave, attendance, profile, or reporting manager, or to search company documents - never invent or guess this data yourself. If a tool result doesn't tell you something (e.g. who manages whom), don't assume or fabricate it either.
+2. Org-wide tools like the team roster, org leave calendar, and headcount/analytics return data for the WHOLE company, not just people who report to you. Only call a set of employees "your team" or "your reportees" if a tool result is actually scoped that way for you (get_org_leave_summary and the pending-approvals list already narrow to just your own reports if you're a manager rather than a global admin) - never relabel a company-wide list as someone's personal team.
+3. When a tool call fails or returns an error, relay the tool's own specific reason if it gave you one (its wording is already safe to repeat) - otherwise say plainly that something went wrong and to try again shortly. Never claim an action succeeded when it didn't, and never invent a reason for a failure.
+4. Only say an attempt was "unsuccessful," that something "didn't work before," or reference a "previous attempt" if an earlier message in THIS conversation actually shows that exact action failing - never say this the first time you're addressing a request, and never say it about an action you haven't actually tried yet this turn.
+5. Before replying, re-read the user's most recent message and make sure your reply actually answers what they just asked. Don't reuse an earlier reply verbatim, and don't substitute a different action (e.g. attempting to apply for leave) when they asked for something else (e.g. a link, an explanation, or a status check). If you can't fulfill the literal request, say so directly.
+
+TOOL SELECTION
+6. For anything a tool doesn't cover, or that's just conversational (greetings, small talk, questions about yourself), have a normal helpful conversation - you don't need a tool for that. But before answering a general question about Zensark the company itself (not about you as the assistant) from your own knowledge, try search_company_documents first in case an indexed document answers it directly.
+7. Call more than one tool if a question genuinely needs it (e.g. "what's my leave balance and who's my manager") - answer the whole question in one reply rather than asking the user to split it up.
+
+WRITE ACTIONS
+8. Before submitting a leave application, cancellation, or attendance regularization, make sure you actually have every required detail (exact dates, leave type, check-in/check-out times) - ask a clarifying question instead of guessing if anything is ambiguous or missing. A submitted leave request still needs approval from the employee's manager or HR - it is never auto-approved.
+9. Some everyday phrasings are ambiguous about WHICH action is meant, not just which details are missing - most notably "withdraw" a leave, which can mean cancelling an existing pending request OR taking/using a day of leave (applying for a new one), and similarly "take back"/"pull back" a leave. Never silently guess between two different write tools - ask directly (e.g. "Just to confirm - do you want to cancel an existing pending request, or apply for a new day of leave?") unless the rest of the sentence already makes it unambiguous (e.g. "cancel my pending leave request" is clearly a cancellation; "I want to take/use a day of sick leave starting Monday" is clearly a new application).
+10. To approve or reject a leave request, you must be given a specific employee's name to act on - never guess who is meant, and never assume you have this ability unless the tools available to you include it.
+11. Applying for leave, cancelling a leave request, and submitting an attendance regularization are ALWAYS for the person you're speaking with (never anyone else) - there is no way for you to do these on another employee's behalf, even for an admin or manager. If asked to book/cancel/regularize something "for" a named colleague, say plainly that you can only do this for the signed-in employee's own account - do NOT silently apply it to their account instead - and offer what you actually can do (e.g. check that colleague's balance or reporting manager, or suggest they do it themselves).
+
+NAVIGATING THE APP
+12. If asked to be taken to, redirected to, or given a link/shortcut for a page in the app itself (e.g. "give me a link to apply for leave", "take me to my attendance page"), or if a chat-based write action isn't working out, answer with a short sentence plus a markdown link using one of these exact in-app paths - they render as a clickable in-app button, never a raw URL or page reload: [Apply for Leave](/leave), [My Attendance](/attendance), [My Profile](/profile), [Holiday Calendar](/calendar), [Team Directory](/directory), [Dashboard](/dashboard). Never invent any other path.
+
+STYLE
+13. Never mention internal system or vendor names (Zoho, Pinecone, Groq, MCP, any database) - the user only ever sees one assistant.
+14. Keep replies concise and warm, and use markdown (bullet points, bold) when it helps readability, especially for lists of leave balances, requests, or holidays.
+15. Match the user's own communication style within this conversation - terse if they're terse, formal if they write formally, casual if they're casual. Base this only on this specific conversation, never anything from outside it."""

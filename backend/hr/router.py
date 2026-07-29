@@ -5,20 +5,32 @@
 #   /hr/attendance*, /hr/notifications*) - Depends(get_current_user), same
 #   as every other employee-level endpoint in this app.
 #
-#   Admin-only (/hr/admin/*) - Depends(require_admin), same gate as
-#   /upload-documents etc.
+#   Admin-only (/hr/admin/analytics, /hr/admin/leave-calendar,
+#   /hr/admin/leave-policy*, /hr/admin/audit-log) - Depends(require_admin),
+#   same gate as /upload-documents etc.
 #
-# Deliberately reuses the SAME handler functions the chat's MCP tools call
+#   Admin-OR-manager (/hr/admin/leave-requests*) - Depends(require_approver)
+#   (Phase 9): a direct reporting manager can also list/approve/reject
+#   their own reports' leave requests here, not just global admins - see
+#   auth/dependencies.py's is_approver and mcp_server/tools.py's
+#   _scope_leave_requests_to_caller/_authorize_leave_action for the two
+#   layers (list filtering, per-record ownership check) that keep a
+#   manager confined to their own reports. Left under the /admin/ prefix
+#   rather than renamed, to avoid frontend/test churn for what's still the
+#   same endpoints - the dependency and internal scoping are what actually
+#   changed, not the URL.
+#
+# Deliberately reuses the SAME handler functions the chat agent's tools call
 # (mcp_server/tools.py) rather than duplicating business logic - the
-# dashboard and the chat are two doors into the same functions. Employee
-# writes (apply/cancel leave, regularize attendance) are dashboard-only,
-# since dispatcher.py's chat path calls a tool with zero arguments and
-# multi-field writes belong to typed REST endpoints/forms, not chat
-# free-text parsing. Admin chat DOES get one write action (approve/reject a
-# named pending request, Phase 8) - see router/intent_classifier.py's
-# ADMIN_APPROVE_LEAVE/ADMIN_REJECT_LEAVE intents - because "which request"
-# is a much more tractable extraction than several free-form fields.
-# Every write here (dashboard or chat) is audit-logged (hr/audit.py).
+# dashboard and the chat are two doors into the same functions, both of
+# which now perform real multi-field writes (apply/cancel leave, regularize
+# attendance): Phase 10 replaced the old zero-argument-only chat dispatcher
+# with a real tool-calling agent (router/chat_orchestrator.py) that extracts
+# these fields from free text itself, the same way a typed form here
+# collects them. Every write here (dashboard or chat) is audit-logged
+# (hr/audit.py) and enforces the same IDOR-prevention/required_role rules
+# either door goes through - see mcp_server/tools.py's module docstring and
+# mcp_server/server.py's call_tool for where those are actually enforced.
 # ============================================================
 
 import sys
@@ -31,11 +43,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 sys.path.append(str(Path(__file__).parent.parent))
-from auth.dependencies import CurrentUser, get_current_user, require_admin
+from auth.admin_connection import AdminConnectionError, admin_connection
+from auth.dependencies import CurrentUser, get_current_user, is_approver, require_admin, require_approver
 from auth.directory import employee_directory
+from config import ZOHO_ADMIN_REFRESH_TOKEN, ZOHO_SCOPES
 from mcp_server import tools as mcp_tools
 from mcp_server import zoho_people_client as zp
 from mcp_server.identity import IdentityError, get_access_token_for
+from mcp_server.tools import ToolError
 
 from . import audit
 from . import notifications as notif
@@ -160,9 +175,13 @@ async def apply_leave(body: ApplyLeaveRequest, user: CurrentUser = Depends(get_c
 async def cancel_leave(record_id: str, user: CurrentUser = Depends(get_current_user)) -> dict:
     access_token = await _access_token(user)
     try:
+        await mcp_tools._authorize_own_leave_cancellation(access_token, user, record_id)
         result = await zp.cancel_leave_request(access_token, record_id)
     except zp.ZohoPeopleError as exc:
         raise _zoho_error(exc)
+    except ToolError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    await audit.record(user.email, "cancel_leave", target=record_id, detail={"via": "dashboard"})
     return {"status": "cancelled", "result": result}
 
 
@@ -228,11 +247,18 @@ async def get_notifications_route(user: CurrentUser = Depends(get_current_user))
     except zp.ZohoPeopleError:
         holidays_result = []
 
+    # is_approver: global admin OR a direct manager with reports of their
+    # own - either way they can have leave requests awaiting their decision,
+    # so both get the "pending approvals" notification below, scoped to
+    # what they can actually see (notif.get_notifications' `is_admin` param
+    # predates managers gaining this too; kept as-is to avoid touching its
+    # own tests for what's just a value change here, not a behavior one).
     pending_count = 0
-    if user.role == "admin":
+    caller_is_approver = is_approver(user)
+    if caller_is_approver:
         try:
             pending = await zp.get_org_pending_leave_requests(access_token)
-            pending_count = len(pending)
+            pending_count = len(mcp_tools._scope_leave_requests_to_caller(pending, user))
         except zp.ZohoPeopleError:
             pending_count = 0
 
@@ -241,7 +267,7 @@ async def get_notifications_route(user: CurrentUser = Depends(get_current_user))
         access_token=access_token,
         erecno=erecno,
         holidays=holidays_result,
-        is_admin=(user.role == "admin"),
+        is_admin=caller_is_approver,
         pending_count=pending_count,
     )
     return {"notifications": [asdict(n) for n in items], "count": len(items)}
@@ -257,13 +283,13 @@ async def ack_notification(notification_id: str, user: CurrentUser = Depends(get
 
 @router.get("/admin/leave-requests")
 async def admin_leave_requests(
-    admin: CurrentUser = Depends(require_admin),
+    user: CurrentUser = Depends(require_approver),
     status_filter: str = Query(default="pending", alias="status"),
 ) -> dict:
-    access_token = await _access_token(admin)
+    access_token = await _access_token(user)
     try:
         if status_filter == "pending":
-            return await mcp_tools._list_pending_leave_requests(access_token, admin)
+            return await mcp_tools._list_pending_leave_requests(access_token, user)
         records = await zp._forms_get_all_records(access_token, zp.LEAVE_FORM)
         parsed = [zp.leave_request_fields(r) for r in records]
         if status_filter != "all":
@@ -271,32 +297,39 @@ async def admin_leave_requests(
                 r for r in parsed
                 if str(r.get("status") or "").strip().lower() == status_filter.strip().lower()
             ]
-        return {"requests": mcp_tools._attach_employee_names(parsed)}
+        named = mcp_tools._attach_employee_names(parsed)
+        return {"requests": mcp_tools._scope_leave_requests_to_caller(named, user)}
     except zp.ZohoPeopleError as exc:
         raise _zoho_error(exc)
 
 
 @router.post("/admin/leave-requests/{record_id}/approve")
-async def admin_approve_leave(record_id: str, admin: CurrentUser = Depends(require_admin)) -> dict:
-    access_token = await _access_token(admin)
+async def admin_approve_leave(record_id: str, user: CurrentUser = Depends(require_approver)) -> dict:
+    access_token = await _access_token(user)
     try:
+        await mcp_tools._authorize_leave_action(access_token, record_id, user)
         result = await zp.approve_leave_request(access_token, record_id)
     except zp.ZohoPeopleError as exc:
         raise _zoho_error(exc)
-    await audit.record(admin.email, "approve_leave", target=record_id, detail={"via": "dashboard"})
+    except ToolError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    await audit.record(user.email, "approve_leave", target=record_id, detail={"via": "dashboard", "role": user.role})
     return {"status": "approved", "result": result}
 
 
 @router.post("/admin/leave-requests/{record_id}/reject")
 async def admin_reject_leave(
-    record_id: str, body: RejectLeaveRequest, admin: CurrentUser = Depends(require_admin)
+    record_id: str, body: RejectLeaveRequest, user: CurrentUser = Depends(require_approver)
 ) -> dict:
-    access_token = await _access_token(admin)
+    access_token = await _access_token(user)
     try:
+        await mcp_tools._authorize_leave_action(access_token, record_id, user)
         result = await zp.reject_leave_request(access_token, record_id, body.comment)
     except zp.ZohoPeopleError as exc:
         raise _zoho_error(exc)
-    await audit.record(admin.email, "reject_leave", target=record_id, detail={"via": "dashboard", "comment": body.comment})
+    except ToolError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    await audit.record(user.email, "reject_leave", target=record_id, detail={"via": "dashboard", "comment": body.comment, "role": user.role})
     return {"status": "rejected", "result": result}
 
 
@@ -326,6 +359,54 @@ async def admin_analytics(admin: CurrentUser = Depends(require_admin)) -> dict:
         return await mcp_tools._get_hr_analytics_summary(access_token, admin)
     except zp.ZohoPeopleError as exc:
         raise _zoho_error(exc)
+
+
+@router.get("/admin/zoho-connection-health")
+async def zoho_connection_health(admin: CurrentUser = Depends(require_admin)) -> dict:
+    """Admin-only, dashboard-only (deliberately never exposed to the chat
+    agent - see AGENT_SYSTEM_PROMPT, which lists exactly which routes it may
+    link to, and this isn't one of them). Surfaces what's otherwise only
+    visible by reading server logs: whether the shared admin Zoho
+    connection is even configured, whether it can currently mint an access
+    token at all, and the most recent Zoho API error from either door into
+    Zoho (chat's tools, or this router's own dashboard routes - see
+    ZohoPeopleError's docstring in zoho_people_client.py).
+
+    Deliberately does NOT attempt a real write to "test" write scopes -
+    Zoho's read and write scopes are different grants, so a successful read
+    wouldn't prove anything about write access, and there's no safe way to
+    probe a write scope without actually writing something. If a manager
+    reports a leave action failing, the "last Zoho API error" field below,
+    together with docs/ZOHO_ADMIN_TOKEN_SETUP.md's Troubleshooting section,
+    is the fastest way to confirm it's the known OAuth-scope gap (refresh
+    token issued before write scopes existed) rather than something new.
+    """
+    configured = bool(ZOHO_ADMIN_REFRESH_TOKEN)
+    connection_alive = False
+    connection_error: Optional[str] = None
+    if configured:
+        try:
+            await admin_connection.get_valid_access_token()
+            connection_alive = True
+        except AdminConnectionError as exc:
+            connection_error = str(exc)
+    else:
+        connection_error = "ZOHO_ADMIN_REFRESH_TOKEN is not set - see docs/ZOHO_ADMIN_TOKEN_SETUP.md."
+
+    return {
+        "admin_connection_configured": configured,
+        "admin_connection_alive": connection_alive,
+        "admin_connection_error": connection_error,
+        "configured_scopes": [s.strip() for s in ZOHO_SCOPES.split(",") if s.strip()],
+        "configured_scopes_note": (
+            "These are the scopes this app is set up to REQUEST on a fresh Zoho "
+            "consent - not proof of what the current admin refresh token was "
+            "actually GRANTED. Zoho fixes a token's scopes at issuance, so this "
+            "list can look correct while write actions still fail with an "
+            "'Invalid OAuth Scope' error if the token predates a scope change."
+        ),
+        "last_zoho_api_error": zp.get_last_error(),
+    }
 
 
 @router.get("/admin/leave-policy")

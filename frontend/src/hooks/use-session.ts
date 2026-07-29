@@ -14,6 +14,7 @@ export function useSession(enabled: boolean = true) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [isInitializing, setIsInitializing] = useState(true);
+  const [initError, setInitError] = useState<string | null>(null);
 
   // Load sessions list from localStorage
   const loadSessions = useCallback(() => {
@@ -51,10 +52,16 @@ export function useSession(enabled: boolean = true) {
         saveSessions(updatedSessions);
         setSessionId(data.session_id);
         localStorage.setItem(CURRENT_SESSION_KEY, data.session_id);
+        setInitError(null);
         return data.session_id;
       }
     } catch (err) {
       console.error("Failed to create session:", err);
+      // A first-time visitor (no sessions in localStorage yet) has no
+      // sessionId to fall back to when this fails - without surfacing
+      // this, the composer just stays permanently disabled with no
+      // explanation at all (see ChatPage's initError-driven retry banner).
+      setInitError("Couldn't start a new conversation. Please try again.");
     }
     return null;
   }, [sessions, saveSessions]);
@@ -116,6 +123,7 @@ export function useSession(enabled: boolean = true) {
     sessionId,
     sessions,
     isInitializing,
+    initError,
     createNewSession,
     switchSession,
     deleteSession,

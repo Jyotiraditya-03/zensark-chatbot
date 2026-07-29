@@ -2,12 +2,13 @@
 # hr/audit.py - Admin action audit trail (Phase 8)
 #
 # Records who did what to which leave request/policy, and when - a real
-# accountability trail for HR/admin decisions, whether taken from the
-# dashboard's buttons (hr/router.py) or via chat's admin approve/reject
-# action (router/intent_classifier.py's ADMIN_APPROVE_LEAVE/
-# ADMIN_REJECT_LEAVE intents, mcp_server/tools.py's handlers). Deliberately
-# wired only into actions that change state (approve/reject/policy edits) -
-# not every read endpoint.
+# accountability trail for HR/admin decisions and employee self-service
+# writes alike, whether taken from the dashboard's buttons/forms or via the
+# chat agent's tools (mcp_server/tools.py's handlers all call audit.record
+# directly, so both doors log identically - see hr/router.py's module
+# docstring). Covers admin/manager approve/reject and policy edits, and
+# employee-side apply/cancel leave + regularize attendance - deliberately
+# wired only into actions that change state, not every read endpoint.
 # ============================================================
 
 import json

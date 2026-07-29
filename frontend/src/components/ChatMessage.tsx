@@ -1,14 +1,47 @@
+import type { ReactNode } from "react";
 import { motion } from "framer-motion";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
-import { FileText, User } from "lucide-react";
+import { Link } from "wouter";
+import { ArrowRight, FileText, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ChatMessage as ChatMessageType } from "@/hooks/use-chat";
 
 interface ChatMessageProps {
   message: ChatMessageType;
   index?: number;
+}
+
+// Chat replies can include a markdown link to another page in this app
+// (e.g. "[Apply for Leave](/leave)" - the agent knows to emit these via
+// config.py's AGENT_SYSTEM_PROMPT, which lists the exact in-app paths it's
+// allowed to link to). A plain <a href="/leave"> would still work, but the
+// browser would do a full page reload for what should be an in-app
+// redirect - same experience gap a raw <a> vs. wouter's own Link has
+// everywhere else in this app (see AppShell.tsx). Internal ("/"-prefixed)
+// links get that same client-side transition, styled as a distinct
+// call-to-action rather than plain inline blue text, closer to how
+// ChatGPT/Claude/Gemini surface an actionable link in a reply. External
+// links (anything else the model emits) still open in a new tab, same as a
+// normal web link would.
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  if (href && href.startsWith("/")) {
+    return (
+      <Link
+        href={href}
+        className="not-prose inline-flex items-center gap-1 my-1 px-3 py-1.5 rounded-lg text-sm font-medium text-primary bg-primary/10 hover:bg-primary/15 border border-primary/20 transition-colors no-underline"
+      >
+        {children}
+        <ArrowRight className="w-3.5 h-3.5" />
+      </Link>
+    );
+  }
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
 }
 
 /* AI avatar – small Zensark logo with gradient ring */
@@ -93,7 +126,7 @@ export function ChatMessage({ message, index = 0 }: ChatMessageProps) {
               }}
             />
             <div className="prose prose-invert max-w-none">
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>
+              <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={{ a: MarkdownLink }}>
                 {message.content}
               </ReactMarkdown>
             </div>

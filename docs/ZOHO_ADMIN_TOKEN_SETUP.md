@@ -31,16 +31,22 @@ redirect loop. It's a one-time, ~5-minute process.
 3. Go to the **Generate Code** tab for that Self Client. Fill in:
    - **Scopes** (copy exactly):
      ```
-     AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,ZOHOPEOPLE.forms.READ,ZOHOPEOPLE.leave.CREATE,ZOHOPEOPLE.attendance.CREATE
+     AaaServer.profile.READ,ZOHOPEOPLE.leave.READ,ZOHOPEOPLE.employee.READ,ZOHOPEOPLE.forms.READ,ZOHOPEOPLE.leave.CREATE,ZOHOPEOPLE.attendance.CREATE,ZOHOPEOPLE.forms.UPDATE
      ```
-     (The last two — `.leave.CREATE` / `.attendance.CREATE` — were added for
-     the HR portal's leave-application/approval and attendance-
-     regularization features. Since `mcp_server/identity.py` prefers this
-     admin connection over any individual employee's token for every tool
-     call, **this Self Client is what actually performs those writes** in
-     the common case — regenerating it with the old, read-only scope list
-     would make Apply Leave / Approve / Regularize fail for everyone, not
-     just internal-login users.)
+     (`.leave.CREATE` / `.attendance.CREATE` were added for the HR portal's
+     leave-application/approval and attendance-regularization features;
+     `.forms.UPDATE` for the employee self-service profile edit
+     (`update_employee_profile`) — **unconfirmed**, same caveat as the
+     other write endpoints in `zoho_people_client.py`: if this exact scope
+     name turns out wrong, a profile-update attempt will fail the same way
+     described in Troubleshooting below, and the real scope name will need
+     confirming from whatever error Zoho returns. Since
+     `mcp_server/identity.py` prefers this admin connection over any
+     individual employee's token for every tool call, **this Self Client is
+     what actually performs every write** in the common case — regenerating
+     it without the write scopes above would make Apply Leave / Approve /
+     Regularize / profile updates fail for everyone, not just internal-login
+     users.)
    - **Time Duration**: 10 minutes (the code only needs to live long enough
      for step 5 below — it is not the long-lived credential).
    - **Scope Description**: something like `Zensark chatbot admin connection`.
@@ -97,8 +103,57 @@ app from the Self Client).
   loudly until a new one is supplied, exactly like today's per-employee
   token expiry handling.
 
+## Troubleshooting: "Invalid OAuth Scope" errors
+
+**Symptom**: a write action (apply for leave, cancel a request, approve/
+reject, regularize attendance, update profile) fails, and the backend log
+(not what the user sees — see `mcp_server/server.py`'s error sanitization)
+shows something like:
+
+```
+Leave application failed: HTTP 401 {"response":{"message":"Error occurred","uri":"/api/forms/json/leave/insertRecord","errors":{"code":7218,"message":"Invalid OAuth Scope."},"status":1}}
+```
+
+**What this means**: the admin connection's current refresh token was
+issued without the scope that specific write needs. This is confirmed —
+Zoho's error code `7218` / message `"Invalid OAuth Scope."` on any People
+API write is specifically this.
+
+**Why editing `ZOHO_SCOPES` in `.env`/`config.py` does NOT fix it**: that
+variable only feeds the *employee* OAuth login redirect
+(`auth/oauth.py`) — it has zero effect on the admin connection. A Zoho
+refresh token's granted scopes are fixed at the moment its authorization
+**code** was exchanged (step 5 above) and can never be widened by a later
+refresh call. The only fix is generating a **brand-new refresh token**
+with the full scope list, via the same Self Client:
+
+1. In the API Console, open the **existing** Self Client whose Client ID
+   matches this project's current `ZOHO_ADMIN_CLIENT_ID` — you do not need
+   to click "Add Client" again; `client_id`/`client_secret` normally stay
+   the same, only the refresh token changes.
+2. Go to its **Generate Code** tab again and enter the **full** scope
+   string from step 3 above (including whichever new scope prompted this —
+   e.g. `.leave.CREATE`, `.attendance.CREATE`, `.forms.UPDATE`).
+3. Create a short-lived code (10 minutes), then immediately repeat step 5
+   above (the `curl`/Postman token exchange) to get a new `refresh_token`.
+4. Replace **only** `ZOHO_ADMIN_REFRESH_TOKEN` in the environment/secrets
+   with this new value — `ZOHO_ADMIN_CLIENT_ID`/`ZOHO_ADMIN_CLIENT_SECRET`
+   don't change if you reused the same Self Client.
+5. **Restart/redeploy the backend.** `config.py` reads environment
+   variables once at process startup (`load_dotenv()` + `os.getenv()`) —
+   updating the secret without restarting leaves the old, still-
+   insufficiently-scoped token active in memory.
+6. Retry the action that failed and confirm the error is gone. Once
+   confirmed, you can revoke the old code/token from the API Console —
+   only one refresh token is meant to be active in this app's config at a
+   time.
+
 ## If this ever needs to be regenerated
 
-Repeat steps 1–5. There's no limit on how many times a Self Client can
-issue a new code/refresh token; only one is ever active in the app's
-config at a time.
+Same procedure as the Troubleshooting steps above: reuse the **existing**
+Self Client (matching the current `ZOHO_ADMIN_CLIENT_ID`) and re-run its
+Generate Code tab with the full current scope list — there's no need to
+create a new Self Client unless you deliberately want to rotate to a new
+`client_id`/`client_secret` too. There's no limit on how many times a Self
+Client can issue a new code/refresh token; only one is ever active in the
+app's config at a time.

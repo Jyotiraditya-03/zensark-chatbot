@@ -26,7 +26,7 @@ from config import ENABLE_INTERNAL_LOGIN, FRONTEND_URL
 from . import oauth
 from .accounts import AccountError, internal_accounts
 from .admin_connection import AdminConnectionError
-from .dependencies import CurrentUser, get_current_user, require_admin
+from .dependencies import CurrentUser, get_current_user, is_approver, require_admin
 from .directory import employee_directory
 from .roles import resolve_role
 from .session import (
@@ -125,7 +125,10 @@ async def logout(response: Response, user: CurrentUser = Depends(get_current_use
 
 @router.get("/me")
 async def me(user: CurrentUser = Depends(get_current_user)) -> dict:
-    return {"email": user.email, "name": user.name, "role": user.role}
+    # can_approve: admin, or a manager with at least one direct report (see
+    # auth/dependencies.is_approver) - lets the frontend show the Approvals
+    # nav item to managers too, not just admins.
+    return {"email": user.email, "name": user.name, "role": user.role, "can_approve": is_approver(user)}
 
 
 # -- Internal (chatbot-only) login - Phase 6 -----------------------------

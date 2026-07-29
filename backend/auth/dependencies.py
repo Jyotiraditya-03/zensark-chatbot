@@ -5,6 +5,9 @@
 #                       protected route)
 # require_admin     -> 401 if no session, 403 if session role != admin
 #                       (use on document/KB management routes)
+# require_approver  -> 401 if no session, 403 unless admin OR a manager
+#                       with at least one direct report (use on leave-
+#                       approval routes only - see is_approver below)
 #
 # Role is re-derived from the signed session on every call (ADD §4/§11
 # — "re-checked every request", never trusted from a client-supplied
@@ -15,6 +18,7 @@ from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request, Response, status
 
+from .directory import employee_directory
 from .session import (
     SESSION_COOKIE_NAME,
     decode_session_token,
@@ -66,5 +70,24 @@ async def require_admin(user: CurrentUser = Depends(get_current_user)) -> Curren
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin access required.",
+        )
+    return user
+
+
+def is_approver(user: CurrentUser) -> bool:
+    """True for a global admin, or an employee who is at least one other
+    employee's reporting manager (live org-chart data from the synced
+    directory, never a static allowlist - see EmployeeDirectory.is_manager).
+    "Manager" is deliberately not a third value of `role`: it can change any
+    time the org chart does, so it's re-checked against the directory cache
+    on every call rather than baked into the signed session at login."""
+    return user.role == ROLE_ADMIN or employee_directory.is_manager(user.email)
+
+
+async def require_approver(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not is_approver(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Approver access required.",
         )
     return user

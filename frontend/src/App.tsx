@@ -15,6 +15,7 @@ import ApprovalsPage from "@/pages/ApprovalsPage";
 import AnalyticsPage from "@/pages/AnalyticsPage";
 import PolicySettingsPage from "@/pages/PolicySettingsPage";
 import AuditLogPage from "@/pages/AuditLogPage";
+import ZohoHealthPage from "@/pages/ZohoHealthPage";
 import NotFound from "@/pages/not-found";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -47,6 +48,25 @@ function RequireAdmin({ component: Component }: { component: React.ComponentType
   return <Component />;
 }
 
+// Same shape as RequireAdmin, but for the broader "may approve leave"
+// gate (global admin OR a direct reporting manager - see useAuth's
+// isApprover) - used only by the Approvals route, since that's the one
+// dashboard page a non-admin manager is now allowed onto.
+function RequireApprover({ component: Component }: { component: React.ComponentType }) {
+  const { isApprover, isLoading } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-background">
+        <Loader2 className="w-7 h-7 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!isApprover) return <Redirect to="/dashboard" />;
+  return <Component />;
+}
+
 function Router() {
   return (
     <Switch>
@@ -58,7 +78,7 @@ function Router() {
       <Route path="/attendance" component={AttendancePage} />
       <Route path="/profile" component={ProfilePage} />
       <Route path="/admin/approvals">
-        <RequireAdmin component={ApprovalsPage} />
+        <RequireApprover component={ApprovalsPage} />
       </Route>
       <Route path="/admin/analytics">
         <RequireAdmin component={AnalyticsPage} />
@@ -68,6 +88,9 @@ function Router() {
       </Route>
       <Route path="/admin/audit-log">
         <RequireAdmin component={AuditLogPage} />
+      </Route>
+      <Route path="/admin/zoho-health">
+        <RequireAdmin component={ZohoHealthPage} />
       </Route>
       <Route component={NotFound} />
     </Switch>

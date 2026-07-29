@@ -149,11 +149,14 @@ def _upcoming_holiday_notifications(zuid: str, holidays: List[Dict[str, Any]]) -
     horizon = today + timedelta(days=14)
     notifications: List[Notification] = []
     for h in holidays:
-        raw_date = h.get("date") or h.get("Holidaydate") or h.get("HolidayDate")
+        # "Date"/"Name" are the confirmed real v2 holidays API's field names
+        # (see zoho_people_client.get_holidays) - the other variants are
+        # kept as defensive fallbacks from before that was confirmed.
+        raw_date = h.get("Date") or h.get("date") or h.get("Holidaydate") or h.get("HolidayDate")
         parsed = _try_parse_date(raw_date)
         if parsed is None or not (today <= parsed <= horizon):
             continue
-        name = h.get("name") or h.get("Holidayname") or h.get("HolidayName") or "Holiday"
+        name = h.get("Name") or h.get("name") or h.get("Holidayname") or h.get("HolidayName") or "Holiday"
         notif_id = _notif_id(zuid, "holiday", f"{name}:{parsed.isoformat()}")
         if _is_acked(zuid, notif_id):
             continue

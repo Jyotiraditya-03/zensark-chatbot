@@ -23,7 +23,7 @@
 # ============================================================
 
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -35,9 +35,31 @@ from config import ZOHO_PEOPLE_BASE_URL
 
 console = Console()
 
+_last_error: Optional[Dict[str, Any]] = None
+
+
+def get_last_error() -> Optional[Dict[str, Any]]:
+    """The most recent ZohoPeopleError raised anywhere in this file, for
+    hr/router.py's admin-only connection-health endpoint. In-memory only,
+    on purpose - a "most recent error" indicator has no need to survive a
+    restart (Phase 8's DB migration deliberately didn't cover this), and
+    resetting to "no recent errors" after a restart isn't misleading, it's
+    just the honest current state."""
+    return _last_error
+
 
 class ZohoPeopleError(Exception):
-    pass
+    """Raised by every Zoho People API call below on a non-2xx response or
+    unexpected shape. Records itself into the module-level "last error" slot
+    on construction so get_last_error() reflects it no matter which of the
+    two doors this app has into Zoho (the chat agent's mcp_server/server.py,
+    or a dashboard route in hr/router.py) ends up catching it - both need
+    the same visibility into e.g. a write-scope failure, not just chat's."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        global _last_error
+        _last_error = {"message": message, "at": datetime.now(timezone.utc).isoformat()}
 
 
 def _headers(access_token: str) -> dict:
@@ -414,26 +436,27 @@ async def get_all_employee_records(access_token: str) -> List[Dict[str, Any]]:
 # Leave application / holidays / attendance (write + new reads) — Phase 7
 #
 # Everything above this point was empirically verified against a real org
-# before being trusted (see the module docstring). The functions below have
-# NOT had that same empirical pass yet — they're built against Zoho
-# People's documented API shapes and this file's existing defensive
-# conventions (raise loudly on an unexpected response rather than assume
-# success), but the exact endpoint paths/field names should be confirmed
-# (and the constants just below adjusted if needed) using the admin-only
-# diagnostics this app already ships — GET /mcp/debug/forms and
-# /mcp/debug/form-fields — before relying on this against production data.
+# before being trusted (see the module docstring).
+#
+# Below: apply_leave, cancel_leave_request, get_holidays, and
+# get_leave_types/_resolve_leave_type_id were re-verified 2026-07 against
+# Zoho's published API docs after their original guessed endpoints all
+# 404'd against a real org - see each function's own docstring for its
+# source and exact confidence level. That first attempt guessed a
+# dedicated, made-up "action API" per write (applyLeave, deleteRecord,
+# approveOrDeny) on the theory that a raw Forms API insertRecord would
+# create an orphan leave record bypassing Zoho's own approval-routing and
+# balance deduction - reasonable-sounding, but wrong: Zoho's own documented
+# "Add Leave" API *is* the Forms API's insertRecord action on the "leave"
+# form (same family as update_employee_profile's updateRecord below), and
+# that's what actually drives their workflow engine. approve_leave_request/
+# reject_leave_request and submit_attendance_regularization further down
+# are STILL only best-effort/unconfirmed - real research effort didn't turn
+# up clearly documented endpoints for those; see their own docstrings.
 #
 # Reads (own/org leave requests, attendance) go through the generic Forms
 # API (getRecords) that's already proven to work in this org for the
 # "employee" form — same mechanism, different form_link_name, low risk.
-#
-# Writes (apply/cancel/approve/reject leave, submit a regularization) go
-# through Zoho's dedicated Leave/Attendance APIs rather than a raw Forms
-# API insertRecord — inserting straight into the "leave" form would create
-# an orphan record that skips Zoho's actual approval-routing and balance-
-# deduction workflow engine. This mirrors why get_leave_balance already
-# uses the dedicated bookedAndBalance report instead of reading the "leave"
-# form directly: workflow-computed data needs the workflow's own API.
 # ============================================================
 
 LEAVE_FORM = "leave"
@@ -532,17 +555,23 @@ async def get_org_leave_calendar(access_token: str, from_date: date, to_date: da
 async def get_holidays(access_token: str, year: Optional[int] = None) -> List[Dict[str, Any]]:
     """
     Org holiday calendar for a given year (defaults to current year).
-    ENDPOINT PATH UNCONFIRMED for this org - Zoho People documents a
-    dedicated Leave/Holiday API for this; adjust the path below if it
-    404s. Response shape handled defensively (bare list or a wrapped
-    {"response": {"result": [...]}}) since it's unconfirmed which one
-    this org's API version returns.
+    CONFIRMED 2026-07 against Zoho's published docs (zoho.com/people/api/
+    all-holiday.html) - the original guess (/people/api/leave/holidays)
+    404'd the same way apply_leave's did, and has been replaced. The real
+    v2 endpoint takes a from/to range rather than a year, and wraps its
+    result in {"data": [...]} - a genuinely different shape from the
+    Forms API's {"response": {"result": [...]}} used elsewhere in this
+    file, not just a different key name.
     """
     y = year or date.today().year
     resp = await _get_http_client().get(
-        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/holidays",
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/v2/holidays/get",
         headers=_headers(access_token),
-        params={"year": y},
+        params={
+            "from": _zoho_date(date(y, 1, 1)),
+            "to": _zoho_date(date(y, 12, 31)),
+            "dateFormat": "dd-MMM-yyyy",
+        },
     )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"Holiday fetch failed: HTTP {resp.status_code} {resp.text}")
@@ -550,11 +579,52 @@ async def get_holidays(access_token: str, year: Optional[int] = None) -> List[Di
     data = resp.json()
     if isinstance(data, list):
         return data
+    result = data.get("data")
+    if isinstance(result, list):
+        return result
+    raise ZohoPeopleError(f"Unexpected holiday response shape: {data}")
+
+
+async def get_leave_types(access_token: str, user_id: str) -> List[Dict[str, Any]]:
+    """
+    This employee's leave types (Name + numeric Id), CONFIRMED 2026-07
+    against zoho.com/people/api/leave-types.html. apply_leave needs this -
+    Zoho's insert action wants a numeric Leavetype ID, never the display
+    name this app's own UI shows (see _resolve_leave_type_id below).
+    `user_id` accepts an employee id/email/erecno per Zoho's docs.
+    """
+    resp = await _get_http_client().get(
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/getLeaveTypeDetails",
+        headers=_headers(access_token),
+        params={"userId": user_id},
+    )
+    if resp.status_code != 200:
+        raise ZohoPeopleError(f"Leave type lookup failed: HTTP {resp.status_code} {resp.text}")
+
+    data = resp.json()
+    if isinstance(data, list):
+        return data
+    # Defensive fallback (unconfirmed whether this org ever wraps this one
+    # in the Forms-API-style envelope) - the documented shape is a bare list.
     response = data.get("response", data)
     result = response.get("result")
     if isinstance(result, list):
         return result
-    raise ZohoPeopleError(f"Unexpected holiday response shape: {data}")
+    raise ZohoPeopleError(f"Unexpected leave-type response shape: {data}")
+
+
+async def _resolve_leave_type_id(access_token: str, erecno: str, leave_type_name: str) -> str:
+    """Leave-type display name (what this app's own dropdown shows, e.g.
+    "Earned Leave") -> Zoho's numeric Leavetype ID (what apply_leave's real
+    insertRecord call actually needs), matched case-insensitively."""
+    types = await get_leave_types(access_token, erecno)
+    name_lower = leave_type_name.strip().lower()
+    for t in types:
+        if str(t.get("Name", "")).strip().lower() == name_lower:
+            leave_type_id = t.get("Id")
+            if leave_type_id:
+                return str(leave_type_id)
+    raise ZohoPeopleError(f"Leave type '{leave_type_name}' was not found in this org's leave types.")
 
 
 async def apply_leave(
@@ -567,37 +637,68 @@ async def apply_leave(
     day_type: str = "full",
 ) -> Dict[str, Any]:
     """
-    Submit a new leave application. ENDPOINT PATH AND PARAM NAMES
-    UNCONFIRMED for this org - smoke-test against one real employee before
-    relying on this. Deliberately does NOT touch the "leave" form directly
-    via Forms API insertRecord (see module note above) - goes through
-    Zoho's dedicated apply-leave action so approval routing and balance
-    deduction actually happen inside Zoho, not just a raw record insert.
+    Submit a new leave application. CONFIRMED 2026-07 against Zoho's
+    published docs (zoho.com/people/api/add-leave.html) - the original
+    guess (/people/api/leave/applyLeave, a made-up action name) 404'd
+    against a real org ("Incorrect URL"). The real endpoint is the Forms
+    API's insertRecord action on the "leave" form (same family as
+    update_employee_profile's updateRecord call below) - `inputData` is a
+    JSON object passed as a query param, not form-encoded POST data, and
+    `Leavetype` must be a numeric ID (resolved via _resolve_leave_type_id),
+    never the display name. `days` is a per-date breakdown, not a single
+    dayType flag - every date in [from_date, to_date] gets its own entry.
+    Half-day requests default to the first half of the day (Session 1) -
+    this app's own Apply-Leave form doesn't yet collect AM/PM for a half
+    day, so there's nothing to pass for the other session.
     """
-    payload = {
-        "employeeId": erecno,
-        "leaveType": leave_type,
-        "from": _zoho_date(from_date),
-        "to": _zoho_date(to_date),
-        "dayType": day_type,
-        "reason": reason,
+    import json as _json
+
+    leave_type_id = await _resolve_leave_type_id(access_token, erecno, leave_type)
+
+    days: Dict[str, Any] = {}
+    current = from_date
+    while current <= to_date:
+        if day_type == "half":
+            days[_zoho_date(current)] = {"LeaveCount": 0.5, "Session": 1}
+        else:
+            days[_zoho_date(current)] = {"LeaveCount": 1}
+        current += timedelta(days=1)
+
+    input_data: Dict[str, Any] = {
+        "Employee_ID": erecno,
+        "Leavetype": leave_type_id,
+        "From": _zoho_date(from_date),
+        "To": _zoho_date(to_date),
+        "days": days,
     }
+    if reason:
+        input_data["Reason"] = reason
+
     resp = await _get_http_client().post(
-        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/applyLeave",
+        f"{ZOHO_PEOPLE_BASE_URL}/people/api/forms/json/leave/insertRecord",
         headers=_headers(access_token),
-        data=payload,
+        params={"inputData": _json.dumps(input_data)},
     )
-    if resp.status_code not in (200, 201):
+    if resp.status_code != 200:
         raise ZohoPeopleError(f"Leave application failed: HTTP {resp.status_code} {resp.text}")
-    return resp.json()
+    data = resp.json()
+    response = data.get("response", data)
+    if response.get("status") not in (0, None):
+        raise ZohoPeopleError(f"Leave application returned an error: {data}")
+    return data
 
 
-async def cancel_leave_request(access_token: str, record_id: str) -> Dict[str, Any]:
-    """Cancel a pending leave application. ENDPOINT PATH UNCONFIRMED - see apply_leave."""
-    resp = await _get_http_client().post(
-        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/deleteRecord",
+async def cancel_leave_request(access_token: str, record_id: str, reason: str = "") -> Dict[str, Any]:
+    """
+    Cancel a pending leave application. CONFIRMED 2026-07 against Zoho's
+    published docs (zoho.com/people/api/cancel-leave.html) - the original
+    guess (/people/api/leave/deleteRecord) was never smoke-tested and is
+    very likely wrong the same way applyLeave's guess was.
+    """
+    resp = await _get_http_client().patch(
+        f"{ZOHO_PEOPLE_BASE_URL}/api/v2/leavetracker/leaves/records/cancel/{record_id}",
         headers=_headers(access_token),
-        data={"recordId": record_id},
+        params={"reason": reason or "-"},
     )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"Leave cancellation failed: HTTP {resp.status_code} {resp.text}")
@@ -605,11 +706,25 @@ async def cancel_leave_request(access_token: str, record_id: str) -> Dict[str, A
 
 
 async def approve_leave_request(access_token: str, record_id: str, comment: str = "") -> Dict[str, Any]:
-    """Admin/HR only. ENDPOINT PATH UNCONFIRMED - see apply_leave."""
-    resp = await _get_http_client().post(
-        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/approveOrDeny",
+    """
+    Admin/HR or a direct manager (see auth.dependencies.is_approver).
+    BEST-EFFORT, NOT independently confirmed the way apply_leave/
+    cancel_leave_request/get_holidays above now are - despite real
+    research effort (2026-07), Zoho's public docs don't clearly document a
+    dedicated approve/reject endpoint. This follows the CONFIRMED sibling
+    cancel-leave v2 endpoint's URL shape (/api/v2/leavetracker/leaves/
+    records/<action>/<id>) rather than the legacy forms-style guess this
+    replaces (/people/api/leave/approveOrDeny, which followed the same
+    guessing pattern that turned out wrong for applyLeave) - a better-
+    informed guess, but still a guess. Smoke-test against a real pending
+    request before trusting this; if it 404s, the most likely next thing
+    to try is re-adding a "/people" prefix before "/api/v2/..." (Zoho's own
+    docs were inconsistent on whether that segment belongs here).
+    """
+    resp = await _get_http_client().patch(
+        f"{ZOHO_PEOPLE_BASE_URL}/api/v2/leavetracker/leaves/records/approve/{record_id}",
         headers=_headers(access_token),
-        data={"recordId": record_id, "status": "Approved", "comments": comment},
+        params={"reason": comment} if comment else None,
     )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"Leave approval failed: HTTP {resp.status_code} {resp.text}")
@@ -617,11 +732,12 @@ async def approve_leave_request(access_token: str, record_id: str, comment: str 
 
 
 async def reject_leave_request(access_token: str, record_id: str, comment: str = "") -> Dict[str, Any]:
-    """Admin/HR only. ENDPOINT PATH UNCONFIRMED - see apply_leave."""
-    resp = await _get_http_client().post(
-        f"{ZOHO_PEOPLE_BASE_URL}/people/api/leave/approveOrDeny",
+    """Admin/HR or a direct manager. Same best-effort caveat as
+    approve_leave_request above - not independently confirmed."""
+    resp = await _get_http_client().patch(
+        f"{ZOHO_PEOPLE_BASE_URL}/api/v2/leavetracker/leaves/records/reject/{record_id}",
         headers=_headers(access_token),
-        data={"recordId": record_id, "status": "Rejected", "comments": comment},
+        params={"reason": comment} if comment else None,
     )
     if resp.status_code != 200:
         raise ZohoPeopleError(f"Leave rejection failed: HTTP {resp.status_code} {resp.text}")
