@@ -16,7 +16,7 @@ Live deployment: **Render** — https://zensark-mcp.onrender.com, deployed from 
 6. [How It Works](#how-it-works)
    - [HR Portal (Dashboard)](#hr-portal-dashboard)
 7. [Environment Variables](#environment-variables)
-8. [Local Development](#local-development)
+8. [Getting Started: Full Setup Guide](#getting-started-full-setup-guide)
 9. [Running Tests](#running-tests)
 10. [API Reference](#api-reference)
 11. [Roles & Authorization](#roles--authorization)
@@ -349,44 +349,180 @@ Copy `.env.example` to `.env` for local development. **On Render, these are set 
 | `INTERNAL_LOGIN_BCRYPT_ROUNDS` | `12` | bcrypt work factor for internal-login password hashes. |
 | `DIRECTORY_SYNC_INTERVAL_MINUTES` | `60` | How often the employee directory re-syncs from Zoho People while internal login is enabled. |
 
-## Local Development
+## Getting Started: Full Setup Guide
 
-### Backend
+This section assumes **no prior experience** — if you've never run a project like this before, start here and follow every step in order. It takes about 30–45 minutes the first time, almost all of it just creating free accounts. Nothing here needs to be paid.
+
+Before you start, know this: this app talks to four outside services — an AI provider (Groq), a search database (Pinecone), a regular database (Postgres), and a Zoho account (for signing in). That's real setup, not a shortcut you're missing — but every step below tells you exactly where to click and what to copy.
+
+> **Two words you'll see a lot:**
+> - **API key** — a long, secret code a service gives you so this app can use it on your behalf, like a password just for this program. Never share it or paste it into a public place.
+> - **`.env` file** — a plain text file this app reads on startup, holding all your API keys and settings in one place. It's already excluded from Git (see `.gitignore`) so you won't accidentally publish your secrets.
+
+### Step 1 — Install the tools
+
+Install these three, in order, then restart your terminal so it picks up the new commands:
+
+| Tool | Get it from | What it's for |
+|---|---|---|
+| **Git** | [git-scm.com](https://git-scm.com/downloads) | Downloads this project's code to your computer |
+| **Python 3.11** | [python.org/downloads](https://www.python.org/downloads/) | Runs the backend (the server that does all the thinking) |
+| **Node.js 18 or newer (LTS)** | [nodejs.org](https://nodejs.org/) | Runs the frontend (the chat webpage you see) |
+
+**On Windows**, when the Python installer opens, tick **"Add python.exe to PATH"** before clicking Install — this is the single most common setup mistake.
+
+Confirm each one installed correctly by opening a terminal (PowerShell) and running:
 
 ```bash
-cd Zensark_chatbot
+git --version
+python --version
+node --version
+npm --version
+```
+
+Each should print a version number. If any command says "not recognized," close and reopen your terminal first; if it still fails, reinstall that tool.
+
+### Step 2 — Download the project
+
+```bash
+git clone https://github.com/Jyotiraditya-03/zensark-chatbot.git
+cd zensark-chatbot
+```
+
+Everything from here on assumes your terminal is sitting inside this `zensark-chatbot` folder.
+
+### Step 3 — Create your free accounts and collect your keys
+
+Open each site below, sign up (all have free tiers), and copy the value into a scratch note — you'll paste all of these into one file in Step 4.
+
+**1. Groq — the AI brain that writes the chat answers**
+- Go to [console.groq.com](https://console.groq.com/), sign up, open **API Keys** in the left menu, click **Create API Key**, and copy it immediately (you can't view it again later, only regenerate).
+
+**2. Pinecone — the search database that finds relevant document text**
+- Go to [app.pinecone.io](https://app.pinecone.io/), sign up, open **API Keys**, and copy the default key.
+
+**3. Postgres — the regular database that stores logins, leave policy, etc.**
+- The app refuses to start without one, so this isn't optional. Easiest path for a first run: a free hosted database from a provider like [neon.com](https://neon.com/) or [supabase.com](https://supabase.com/) — sign up, create a new project, and it will show you a ready-made **connection string** that looks like `postgresql://user:password@host/dbname`. Copy that whole string.
+- Already have Docker installed? You can run one instead of signing up for anything: `docker run --name zensark-pg -e POSTGRES_PASSWORD=devpass -p 5432:5432 -d postgres`, then your connection string is `postgresql://postgres:devpass@localhost:5432/postgres`.
+
+**4. Zoho — how you'll sign in to the app itself**
+- If you don't already have a Zoho account, create a free one at [zoho.com](https://www.zoho.com/).
+- Go to [api-console.zoho.com](https://api-console.zoho.com/), sign in, and click **Add Client** → **Server-based Applications**.
+- Fill in: Client Name — anything, e.g. `Zensark Local`; Homepage URL — `http://localhost:8000`; Authorized Redirect URI — `http://localhost:8000/auth/callback` **exactly**, no trailing slash.
+- Click **Create**, then copy the **Client ID** and **Client Secret** it shows you.
+
+### Step 4 — Create and fill in your `.env` file
+
+Copy the template:
+
+```bash
+copy .env.example .env          # Windows
+# cp .env.example .env          # macOS/Linux
+```
+
+Open the new `.env` file in any text editor (Notepad, VS Code, whatever you have) and fill in the values you collected above. Everything else in the file can stay at its default — you only need to touch these:
+
+| Set this to | The value |
+|---|---|
+| `DATABASE_URL` | Your Postgres connection string from Step 3 |
+| `USE_GROQ_API` | `true` |
+| `GROQ_API_KEY` | Your Groq key from Step 3 |
+| `PINECONE_API_KEY` | Your Pinecone key from Step 3 |
+| `ZOHO_CLIENT_ID` | Your Zoho Client ID from Step 3 |
+| `ZOHO_CLIENT_SECRET` | Your Zoho Client Secret from Step 3 |
+| `ADMIN_EMAILS` | The email address of the Zoho account you'll sign in with — this makes *you* the admin, so you can see the upload-documents/HR-admin screens |
+| `SESSION_COOKIE_SECURE` | `false` — **required for this to work on your own machine.** This app defaults to a "secure" cookie meant for a real `https://` website; your local site runs on plain `http://`, and browsers silently refuse that cookie, which shows up as being unable to stay logged in. Setting this to `false` is only for local development — never do this on a real deployment. |
+
+Leave every other line in `.env` as it already is — those are working defaults for a first run. (The full reference for every setting, if you're curious, is the [Environment Variables](#environment-variables) table above.)
+
+### Step 5 — Generate your two secret keys
+
+The app also needs two random secret keys of its own (not from any website) — one to sign your login session, one to encrypt stored Zoho tokens. Run these two commands and paste each result into the matching line in `.env`:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+# paste the output after SESSION_SECRET_KEY=
+
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# paste the output after TOKEN_ENCRYPTION_KEY=
+```
+
+(These commands need the packages installed in Step 6 first for the second one to work — if it errors right now, come back to it after Step 6.)
+
+### Step 6 — Install and start the backend
+
+Still in the `zensark-chatbot` folder:
+
+```bash
 python -m venv .venv
 .venv\Scripts\activate          # Windows
 # source .venv/bin/activate     # macOS/Linux
 pip install -r requirements.txt
-copy .env.example .env          # Windows: copy, macOS/Linux: cp
-# edit .env with your real GROQ_API_KEY, PINECONE_API_KEY, Zoho app credentials,
-# and generate SESSION_SECRET_KEY / TOKEN_ENCRYPTION_KEY (commands above)
-# also set DATABASE_URL to a real Postgres instance - the app won't start
-# without one (Phase 8). Any local Postgres works, e.g. via Docker:
-#   docker run --name zensark-pg -e POSTGRES_PASSWORD=devpass -p 5432:5432 -d postgres
-#   DATABASE_URL=postgresql://postgres:devpass@localhost:5432/postgres
 uvicorn backend.api:app --reload --port 8000
 ```
 
-API docs (Swagger UI) available at `http://localhost:8000/docs` once running.
+`python -m venv .venv` creates an isolated folder just for this project's Python packages, so they don't clash with anything else on your machine — you'll see `(.venv)` appear at the start of your terminal prompt once it's active, and you need to re-run the `activate` line every time you open a new terminal for this project.
 
-### Frontend
+**You'll know it worked** when the terminal settles on a line like `Uvicorn running on http://127.0.0.1:8000`. Leave this terminal open and running — it's your server. Visit `http://localhost:8000/status` in a browser; a page of JSON text (not an error) confirms the backend is alive. Interactive API docs are at `http://localhost:8000/docs`.
+
+### Step 7 — Install and start the frontend
+
+Open a **second, new terminal window** (leave the backend one running) and:
 
 ```bash
-cd Zensark_chatbot/frontend
+cd zensark-chatbot/frontend
 npm install
 npm run dev
 ```
 
-Runs on `http://localhost:5173` by default.
+**You'll know it worked** when the terminal prints a URL, typically `http://localhost:5173`. Leave this terminal open too — it's your website.
 
-### Ingesting documents via CLI (without the API)
+### Step 8 — Try it out
+
+1. Open `http://localhost:5173` in your browser.
+2. Click sign in, choose Zoho, and log in with the same Zoho account whose email you put in `ADMIN_EMAILS`. You'll be sent to Zoho's own consent screen, then bounced back here, signed in.
+3. Because that email is in `ADMIN_EMAILS`, you'll see the admin/upload controls. Upload a small PDF or `.txt` file with some text in it.
+4. In the chat box, ask a question about something in that file. The assistant should answer using its content.
+5. If you ask something HR-related (e.g. "what's my leave balance") and it says something went wrong — that's expected on a personal Zoho account that isn't a real employee in a company's Zoho People setup; it's a documented limitation (see [Known Limitations & Security Notes](#known-limitations--security-notes)), not something broken in your setup. Document Q&A and general chat work regardless.
+
+That's a fully working local copy: frontend on `:5173`, backend on `:8000`, real AI answers, real search, real login.
+
+### Stopping and restarting later
+
+Press `Ctrl+C` in both terminals to stop. Next time, you don't need to repeat any account setup — just:
+
+```bash
+# terminal 1, from the project root
+.venv\Scripts\activate
+uvicorn backend.api:app --reload --port 8000
+
+# terminal 2
+cd frontend
+npm run dev
+```
+
+### Optional: loading documents from the command line instead of the UI
 
 ```bash
 python backend/ingest.py --docs-dir data/documents
 # add --reset to wipe and rebuild the Pinecone index from scratch
 ```
+
+### Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| `'python'`/`'git'`/`'node'` is not recognized | The tool isn't on your PATH yet | Close and reopen your terminal; on Windows, reinstall and tick "Add to PATH" |
+| `ModuleNotFoundError` when starting the backend | The virtual environment isn't active, or dependencies weren't installed | Run `.venv\Scripts\activate` first, then `pip install -r requirements.txt` again |
+| Backend exits immediately, mentioning `SESSION_SECRET_KEY` or `TOKEN_ENCRYPTION_KEY` | One of the two secret keys is blank in `.env` | Redo Step 5 and make sure the value is actually pasted after the `=` with no quotes |
+| Backend exits immediately, mentioning `DATABASE_URL` | Postgres connection string is missing, wrong, or the database is unreachable | Re-check the exact string from Step 3; if using hosted Postgres, confirm the project is active |
+| Zoho shows "Invalid Redirect URI" when you click sign in | The URI registered in the Zoho API Console doesn't exactly match `ZOHO_REDIRECT_URI` | Both must be exactly `http://localhost:8000/auth/callback` — check for a stray trailing slash or `https` vs `http` |
+| Sign-in seems to succeed but you land back on the sign-in page in a loop | `SESSION_COOKIE_SECURE` is still `true` while running on plain `http://` | Set `SESSION_COOKIE_SECURE=false` in `.env` and restart the backend |
+| `Port 8000 already in use` (or 5173) | Something else is already running on that port, often a previous run you forgot to stop | Close the other process, or start on a different port (`--port 8001`) — if you change the backend port, also update `ZOHO_REDIRECT_URI` here and in the Zoho console to match |
+| Frontend loads, but every action fails / looks like a network error | The backend terminal isn't running anymore | Check terminal 1 is still open and `http://localhost:8000/status` loads |
+| Chat answers HR questions with a generic error | Expected for a personal Zoho account with no real Zoho People record — see Step 8.5 above | Not a bug; general chat and document Q&A are unaffected |
+
+Still stuck? The [Environment Variables](#environment-variables) table above documents every setting this app reads, and [Known Limitations & Security Notes](#known-limitations--security-notes) lists the rough edges that are expected, not accidental.
 
 ## Running Tests
 
