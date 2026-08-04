@@ -279,6 +279,17 @@ def profile_fields(record: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def manager_fields(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Raw manager identity INCLUDING email - kept here for
+    auth/directory.py's sync(), which needs manager_email to populate
+    DirectoryEntry.manager_email (the field every manager-scoping check in
+    mcp_server/tools.py compares against - is_approver, direct_reports,
+    _scope_leave_requests_to_caller, etc.). NOT what a chat/self-service
+    "who's my manager" answer should relay as-is - see
+    zoho_people_client.get_reporting_manager() and
+    auth.directory.DirectoryEntry.reporting_manager(), which both strip the
+    email before it reaches an employee - the manager's email isn't this
+    app's to hand out (they're reachable through the company's own
+    directory/email client like anyone else)."""
     manager_name = record.get("Reporting_To") or ""
     manager_email = record.get("Reporting_To.MailID") or ""
     if not manager_name and not manager_email:
@@ -351,10 +362,13 @@ async def update_employee_profile(access_token: str, erecno: str, fields: Dict[s
 
 
 async def get_reporting_manager(access_token: str, own_email: str) -> Dict[str, Any]:
-    """Own reporting manager, self-scoped by verified session email."""
+    """Own reporting manager, self-scoped by verified session email. Name
+    only, never a contact email - see manager_fields()'s docstring for why."""
     data = await search_own_form_record(access_token, "employee", own_email)
     record = _extract_single_record(data)
-    return manager_fields(record)
+    fields = manager_fields(record)
+    fields.pop("manager_email", None)
+    return fields
 
 
 async def get_leave_balance_by_erecno(access_token: str, erecno: str) -> Dict[str, Any]:

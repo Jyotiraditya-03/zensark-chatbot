@@ -336,12 +336,17 @@ async def _get_org_leave_summary(access_token: str, user: CurrentUser, args: Opt
 
 
 async def _list_team_roster(access_token: str, user: CurrentUser, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Admin/HR only - full roster from the cached directory, no live Zoho call."""
+    """Admin/HR only - full roster from the cached directory, no live Zoho
+    call. No email addresses - this is the chat-facing roster tool (see
+    hr/router.py's /directory for the separate, dashboard-only company
+    directory page, which does show emails as an intentional, browsable HR
+    feature). A colleague's contact email isn't something the chat agent
+    should be able to relay in a reply; find them in the dashboard's
+    Directory page or the company's own directory/email client instead."""
     entries = employee_directory.all_entries().values()
     roster = [
         {
             "name": f"{e.first_name or ''} {e.last_name or ''}".strip() or e.email,
-            "email": e.email,
             "department": e.department,
             "designation": e.designation,
         }

@@ -29,3 +29,23 @@ def test_a_later_error_overwrites_the_earlier_one(monkeypatch):
     zp.ZohoPeopleError("second failure")
 
     assert zp.get_last_error()["message"] == "second failure"
+
+
+async def test_get_reporting_manager_never_returns_a_contact_email(monkeypatch):
+    # Regression test: "who's my manager" must give a name, never the
+    # manager's own contact email - see manager_fields()'s docstring for why.
+    async def fake_search_own_form_record(access_token, form_link_name, own_email, email_field="EmailID"):
+        return {
+            "response": {
+                "status": 0,
+                "result": [{"123": [{"Reporting_To": "Grace Hopper", "Reporting_To.MailID": "grace@zensark.com"}]}],
+            }
+        }
+
+    monkeypatch.setattr(zp, "search_own_form_record", fake_search_own_form_record)
+
+    result = await zp.get_reporting_manager("token", "ada@zensark.com")
+
+    assert result["has_manager"] is True
+    assert result["manager_name"] == "Grace Hopper"
+    assert "manager_email" not in result

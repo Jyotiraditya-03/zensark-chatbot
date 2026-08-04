@@ -150,13 +150,31 @@ async def test_admin_sees_every_employees_leave_summary(monkeypatch):
     assert {e["name"] for e in result["employees"]} == {"Ada Lovelace", "Bob Jones"}
 
 
+async def test_get_reporting_manager_internal_login_never_returns_a_contact_email(monkeypatch):
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("must not call Zoho for an internal-login manager lookup")
+
+    monkeypatch.setattr(tools.zp, "get_reporting_manager", fail_if_called)
+    monkeypatch.setattr(tools.employee_directory, "lookup", lambda email: _directory_entry())
+
+    result = await tools._get_reporting_manager("token", _internal_user())
+
+    assert result["has_manager"] is True
+    assert result["manager_name"] == "Grace"
+    assert "manager_email" not in result
+
+
 async def test_team_roster_reads_directory_only(monkeypatch):
     monkeypatch.setattr(tools.employee_directory, "all_entries", lambda: {"ada@zensark.com": _directory_entry()})
 
     result = await tools._list_team_roster("token", _zoho_oauth_user())
 
-    assert result["roster"][0]["email"] == "ada@zensark.com"
+    assert result["roster"][0]["name"] == "Ada Lovelace"
     assert result["roster"][0]["department"] == "Engineering"
+    # Regression test: the chat-facing roster tool must never hand out
+    # contact emails (see hr/router.py's separate /directory endpoint for
+    # the dashboard's own intentional, browsable email listing).
+    assert "email" not in result["roster"][0]
 
 
 # -- Phase 7 -----------------------------------------------------------

@@ -73,7 +73,11 @@ async def test_directory_entry_profile_and_manager_shape(monkeypatch):
     assert entry.profile()["department"] == "Engineering"
     manager = entry.reporting_manager()
     assert manager["has_manager"] is True
-    assert manager["manager_email"] == "grace@zensark.com"
+    assert manager["manager_name"] == "Grace Hopper"
+    # Regression test: a colleague's contact email should never come back
+    # from a "who's my manager" answer, even though manager_email still
+    # lives on the DirectoryEntry itself for internal scoping checks.
+    assert "manager_email" not in manager
 
 
 def test_lookup_unknown_email_returns_none():

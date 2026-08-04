@@ -68,9 +68,13 @@ class DirectoryEntry:
         }
 
     def reporting_manager(self) -> Dict[str, object]:
+        """Manager identity only, never a contact email - self.manager_email
+        stays on this dataclass (every manager-scoping check elsewhere reads
+        it directly), it's just not part of what this specific "who's my
+        manager" answer hands back."""
         if not self.manager_name and not self.manager_email:
-            return {"has_manager": False, "manager_name": None, "manager_email": None}
-        return {"has_manager": True, "manager_name": self.manager_name, "manager_email": self.manager_email}
+            return {"has_manager": False, "manager_name": None}
+        return {"has_manager": True, "manager_name": self.manager_name}
 
 
 class EmployeeDirectory:
